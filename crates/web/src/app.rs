@@ -7,8 +7,8 @@
 use board_core::{Color, Dash, Fill, Geo, Size, StyleChange, Theme};
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{
-    Color32, FontData, FontDefinitions, FontFamily, Pos2, RichText, Sense, Stroke, StrokeKind,
-    ThemePreference,
+    Color32, FontData, FontDefinitions, FontFamily, Popup, Pos2, RichText, Sense, Stroke,
+    StrokeKind, ThemePreference,
 };
 
 use crate::api::{Api, Msg, Saved, Summary};
@@ -83,6 +83,8 @@ pub struct WhiteboardApp {
     boards: Vec<Summary>,
     lang: Lang,
     theme: ThemePref,
+    /// Whether the minimap is open above the navigation zone.
+    show_map: bool,
     accent: (Color32, Color32),
     save: SaveState,
     edits: u64,
@@ -98,8 +100,6 @@ pub struct WhiteboardApp {
     booted: bool,
     /// The first load failed: shown instead of the spinner, retried every few seconds.
     load_failed: Option<f64>,
-    /// The geo shape the tool bar's shape button stands for: the last one picked.
-    last_geo: Geo,
 }
 
 fn parse_hex(s: &str) -> Option<Color32> {
@@ -174,6 +174,7 @@ impl WhiteboardApp {
             boards: Vec::new(),
             lang,
             theme,
+            show_map: platform::storage_get("whiteboard.map").as_deref() == Some("1"),
             accent: accent(),
             save: SaveState::Idle,
             edits: 0,
@@ -188,7 +189,6 @@ impl WhiteboardApp {
             confirm_delete: false,
             booted: false,
             load_failed: None,
-            last_geo: Geo::Rect,
         };
         app.apply_theme(&ctx);
         style(&ctx, app.accent);
@@ -454,78 +454,116 @@ impl WhiteboardApp {
             .as_ref()
             .map(|c| self.board_name(&c.name).to_owned())
             .unwrap_or_default();
-        ui.menu_button(format!("{title}  ▾"), |ui| {
-            ui.set_min_width(260.0);
-            ui.label(RichText::new(l.t("Name", "名称")).small().weak());
-            let res = ui.add(
-                egui::TextEdit::singleline(&mut self.rename)
-                    .hint_text(l.t("Untitled board", "未命名白板")),
+        // The board menu's button: the layers icon, the board's name and a caret.
+        let label = format!("{title}  ▾");
+        let galley = ui.painter().layout_no_wrap(
+            label,
+            egui::FontId::proportional(13.0),
+            ui.visuals().text_color(),
+        );
+        let (rect, res) = ui.allocate_exact_size(
+            egui::vec2(36.0 + galley.size().x + 10.0, 36.0),
+            Sense::click(),
+        );
+        if res.hovered() || Popup::is_id_open(ui.ctx(), Popup::default_response_id(&res)) {
+            ui.painter().rect_filled(
+                rect.shrink(2.0),
+                8.0,
+                ui.visuals().widgets.hovered.weak_bg_fill,
             );
-            if res.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                let changed = self.current.as_ref().is_some_and(|c| c.name != self.rename);
-                if changed {
-                    self.pending_name = Some(self.rename.trim().to_owned());
-                    if let Some(c) = self.current.as_mut() {
-                        c.name = self.rename.trim().to_owned();
-                    }
-                    self.update_title();
-                }
-            }
-            ui.separator();
-            if ui.button(l.t("＋ New board", "＋ 新建白板")).clicked() {
-                self.editor.finish_text();
-                self.flush_now();
-                self.api.create("");
-                ui.close();
-            }
-            ui.separator();
-            ui.label(RichText::new(l.t("Boards", "全部白板")).small().weak());
-            let current = self
-                .current
-                .as_ref()
-                .map(|c| c.id.clone())
-                .unwrap_or_default();
-            let mut open = None;
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for b in &self.boards {
-                        let label = format!(
-                            "{}\n{} · {}",
-                            self.board_name(&b.name),
-                            platform::local_time(&b.updated_at),
-                            match l {
-                                Lang::En => format!("{} shapes", b.shapes),
-                                Lang::Zh => format!("{} 个图形", b.shapes),
-                            }
-                        );
-                        if ui.selectable_label(b.id == current, label).clicked() && b.id != current
-                        {
-                            open = Some(b.id.clone());
+        }
+        let icon = egui::Rect::from_center_size(
+            egui::pos2(rect.min.x + 18.0, rect.center().y),
+            egui::vec2(18.0, 18.0),
+        );
+        paint_icon(
+            ui.painter(),
+            Icon::Layers,
+            icon,
+            Stroke::new(1.5, ui.visuals().text_color()),
+        );
+        ui.painter().galley(
+            egui::pos2(rect.min.x + 36.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            ui.visuals().text_color(),
+        );
+        let res = res.on_hover_text(l.t("Boards", "白板"));
+        Popup::menu(&res)
+            .align(egui::RectAlign::BOTTOM_START)
+            .width(280.0)
+            .show(|ui| {
+                ui.set_min_width(260.0);
+                ui.label(RichText::new(l.t("Name", "名称")).small().weak());
+                let res = ui.add(
+                    egui::TextEdit::singleline(&mut self.rename)
+                        .hint_text(l.t("Untitled board", "未命名白板")),
+                );
+                if res.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    let changed = self.current.as_ref().is_some_and(|c| c.name != self.rename);
+                    if changed {
+                        self.pending_name = Some(self.rename.trim().to_owned());
+                        if let Some(c) = self.current.as_mut() {
+                            c.name = self.rename.trim().to_owned();
                         }
+                        self.update_title();
                     }
-                });
-            if let Some(id) = open {
-                self.switch_to(&id);
-                ui.close();
-            }
-            ui.separator();
-            let red = Color32::from_rgb(0xe0, 0x3e, 0x44);
-            let text = if self.confirm_delete {
-                l.t("Click again to delete for good", "再点一次永久删除")
-            } else {
-                l.t("Delete this board", "删除这块白板")
-            };
-            if ui.button(RichText::new(text).color(red)).clicked() {
-                if self.confirm_delete {
-                    self.confirm_delete = false;
-                    self.api.delete(&current);
-                    ui.close();
-                } else {
-                    self.confirm_delete = true;
                 }
-            }
-        });
+                ui.separator();
+                if ui.button(l.t("＋ New board", "＋ 新建白板")).clicked() {
+                    self.editor.finish_text();
+                    self.flush_now();
+                    self.api.create("");
+                    ui.close();
+                }
+                ui.separator();
+                ui.label(RichText::new(l.t("Boards", "全部白板")).small().weak());
+                let current = self
+                    .current
+                    .as_ref()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default();
+                let mut open = None;
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for b in &self.boards {
+                            let label = format!(
+                                "{}\n{} · {}",
+                                self.board_name(&b.name),
+                                platform::local_time(&b.updated_at),
+                                match l {
+                                    Lang::En => format!("{} shapes", b.shapes),
+                                    Lang::Zh => format!("{} 个图形", b.shapes),
+                                }
+                            );
+                            if ui.selectable_label(b.id == current, label).clicked()
+                                && b.id != current
+                            {
+                                open = Some(b.id.clone());
+                            }
+                        }
+                    });
+                if let Some(id) = open {
+                    self.switch_to(&id);
+                    ui.close();
+                }
+                ui.separator();
+                let red = Color32::from_rgb(0xe0, 0x3e, 0x44);
+                let text = if self.confirm_delete {
+                    l.t("Click again to delete for good", "再点一次永久删除")
+                } else {
+                    l.t("Delete this board", "删除这块白板")
+                };
+                if ui.button(RichText::new(text).color(red)).clicked() {
+                    if self.confirm_delete {
+                        self.confirm_delete = false;
+                        self.api.delete(&current);
+                        ui.close();
+                    } else {
+                        self.confirm_delete = true;
+                    }
+                }
+            });
         if !ui.ctx().any_popup_open() {
             self.confirm_delete = false;
             if let Some(c) = &self.current
@@ -534,44 +572,6 @@ impl WhiteboardApp {
             {
                 self.rename = c.name.clone();
             }
-        }
-    }
-
-    fn theme_button(&mut self, ui: &mut egui::Ui) {
-        let l = self.lang;
-        let (icon, tip) = match self.theme {
-            ThemePref::System => (
-                Icon::Auto,
-                l.t(
-                    "Theme: system (click for light)",
-                    "主题：跟随系统（点击切到浅色）",
-                ),
-            ),
-            ThemePref::Light => (
-                Icon::Sun,
-                l.t(
-                    "Theme: light (click for dark)",
-                    "主题：浅色（点击切到深色）",
-                ),
-            ),
-            ThemePref::Dark => (
-                Icon::Moon,
-                l.t(
-                    "Theme: dark (click to follow the system)",
-                    "主题：深色（点击跟随系统）",
-                ),
-            ),
-        };
-        if icon_button(ui, icon, true, false, self.accent_now(ui))
-            .on_hover_text(tip)
-            .clicked()
-        {
-            let next = match self.theme {
-                ThemePref::System => ThemePref::Light,
-                ThemePref::Light => ThemePref::Dark,
-                ThemePref::Dark => ThemePref::System,
-            };
-            self.set_theme(ui.ctx(), next);
         }
     }
 
@@ -609,7 +609,7 @@ impl WhiteboardApp {
         egui::Area::new(egui::Id::unique("style-panel"))
             .fixed_pos(Pos2::new(
                 area.max.x - width - chrome::EDGE,
-                area.min.y + chrome::EDGE + 48.0,
+                area.min.y + chrome::EDGE,
             ))
             .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
@@ -1033,42 +1033,14 @@ enum Icon {
     ChevronUp,
     Undo,
     Redo,
-    Sun,
-    Moon,
-    Auto,
-}
-
-/// A square button with a painted icon: the same look in every theme, no icon font needed.
-fn icon_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    enabled: bool,
-    active: bool,
-    accent: Color32,
-) -> egui::Response {
-    let (rect, res) = ui.allocate_exact_size(
-        egui::vec2(34.0, 32.0),
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let p = ui.painter();
-    if active {
-        p.rect_filled(rect, 6.0, accent.gamma_multiply(0.18));
-    } else if enabled && res.hovered() {
-        p.rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
-    }
-    let color = if active {
-        accent
-    } else if enabled {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    paint_icon(p, icon, rect.shrink(9.0), Stroke::new(1.6, color));
-    res
+    Layers,
+    Lock,
+    Unlock,
+    Minus,
+    Plus,
+    Fit,
+    Help,
+    Map,
 }
 
 fn paint_icon(p: &egui::Painter, icon: Icon, r: egui::Rect, s: Stroke) {
@@ -1256,44 +1228,72 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: egui::Rect, s: Stroke) {
                 at(fx(0.34), 0.58),
             ]);
         }
-        Icon::Sun => {
-            p.circle_stroke(r.center(), r.width() * 0.22, s);
-            for i in 0..8 {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let d = egui::vec2(a.cos(), a.sin());
-                p.line_segment(
-                    [
-                        r.center() + d * r.width() * 0.36,
-                        r.center() + d * r.width() * 0.5,
+        Icon::Layers => {
+            // Two stacked sheets seen at an angle.
+            for dy in [0.0, 0.26] {
+                p.add(egui::Shape::closed_line(
+                    vec![
+                        at(0.5, 0.18 + dy),
+                        at(0.92, 0.38 + dy),
+                        at(0.5, 0.58 + dy),
+                        at(0.08, 0.38 + dy),
                     ],
                     s,
-                );
+                ));
             }
         }
-        Icon::Moon => {
-            let c = r.center();
-            let pts: Vec<Pos2> = (0..=24)
+        Icon::Lock | Icon::Unlock => {
+            let body = egui::Rect::from_min_max(at(0.18, 0.45), at(0.82, 0.92));
+            p.rect_stroke(body, 2.0, s, egui::StrokeKind::Middle);
+            let open = matches!(icon, Icon::Unlock);
+            let (cx, top) = (0.5, 0.1);
+            let arc: Vec<Pos2> = (0..=12)
                 .map(|i| {
-                    let a = std::f32::consts::PI * (0.35 + 1.3 * i as f32 / 24.0);
-                    c + egui::vec2(a.cos(), a.sin()) * r.width() * 0.45
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+                    at(cx + 0.22 * a.cos(), top + 0.2 + 0.2 * a.sin())
                 })
-                .chain((0..=24).map(|i| {
-                    let a = std::f32::consts::PI * (1.65 - 1.3 * i as f32 / 24.0);
-                    c + egui::vec2(0.18, -0.1) * r.width()
-                        + egui::vec2(a.cos(), a.sin()) * r.width() * 0.34
-                }))
                 .collect();
-            p.add(egui::Shape::closed_line(pts, s));
+            let mut pts = vec![at(0.28, if open { 0.3 } else { 0.45 })];
+            pts.extend(arc);
+            pts.push(at(0.72, 0.45));
+            if open {
+                // The shackle swung up and to the left.
+                let shift = egui::vec2(-r.width() * 0.0, -r.height() * 0.08);
+                pts = pts.into_iter().map(|q| q + shift).collect();
+            }
+            line(pts);
         }
-        Icon::Auto => {
+        Icon::Minus => line(vec![at(0.2, 0.5), at(0.8, 0.5)]),
+        Icon::Plus => {
+            line(vec![at(0.2, 0.5), at(0.8, 0.5)]);
+            line(vec![at(0.5, 0.2), at(0.5, 0.8)]);
+        }
+        Icon::Fit => {
+            // Four corner brackets.
+            for (x, y, dx, dy) in [
+                (0.12, 0.12, 1.0, 1.0),
+                (0.88, 0.12, -1.0, 1.0),
+                (0.12, 0.88, 1.0, -1.0),
+                (0.88, 0.88, -1.0, -1.0),
+            ] {
+                line(vec![at(x, y + 0.26 * dy), at(x, y), at(x + 0.26 * dx, y)]);
+            }
+        }
+        Icon::Help => {
             p.circle_stroke(r.center(), r.width() * 0.45, s);
-            let pts: Vec<Pos2> = (0..=24)
-                .map(|i| {
-                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 24.0;
-                    r.center() + egui::vec2(a.cos(), a.sin()) * r.width() * 0.45
-                })
-                .collect();
-            p.add(egui::Shape::convex_polygon(pts, s.color, Stroke::NONE));
+            p.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                "?",
+                egui::FontId::proportional(r.width() * 0.62),
+                s.color,
+            );
+        }
+        Icon::Map => {
+            let outer = egui::Rect::from_min_max(at(0.08, 0.18), at(0.92, 0.82));
+            p.rect_stroke(outer, 2.0, s, egui::StrokeKind::Middle);
+            let inner = egui::Rect::from_min_max(at(0.42, 0.38), at(0.76, 0.66));
+            p.rect_filled(inner, 1.0, s.color);
         }
     }
 }

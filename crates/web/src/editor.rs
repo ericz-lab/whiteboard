@@ -4,6 +4,7 @@
 //! when the drag began (`before`) on every frame, so rounding never accumulates and the finished
 //! drag is one undo step.
 
+use board_core::arrange::Align;
 use board_core::render::{self, Prim};
 use board_core::svg::{LABEL_PADDING, LINE_HEIGHT, NOTE_PADDING};
 use board_core::{
@@ -16,8 +17,8 @@ use egui::{
 
 pub const HAND: &str = "hand";
 pub const CLIP_PREFIX: &str = "whiteboard/v1:";
-const MIN_ZOOM: f32 = 0.1;
-const MAX_ZOOM: f32 = 4.0;
+const MIN_ZOOM: f32 = 0.05;
+const MAX_ZOOM: f32 = 8.0;
 const HANDLE_PX: f32 = 9.0;
 const GRID: f32 = 24.0;
 
@@ -37,6 +38,13 @@ pub enum Tool {
 impl Tool {
     pub fn creates(self) -> bool {
         !matches!(self, Tool::Select | Tool::Hand | Tool::Eraser)
+    }
+    /// Tools that tool lock keeps after a shape is made (not freehand ones, which stay anyway).
+    pub fn lockable(self) -> bool {
+        matches!(
+            self,
+            Tool::Geo(_) | Tool::Line | Tool::Arrow | Tool::Text | Tool::Note
+        )
     }
 }
 
@@ -175,6 +183,10 @@ pub struct TextEditing {
 pub struct Editor {
     pub doc: Document,
     pub history: History,
+    /// Tool lock: stay on a creating tool after a shape is made.
+    pub tool_lock: bool,
+    /// The geo shape the tool bar's shape button and G stand for: the last one picked.
+    pub last_geo: Geo,
     /// The last copy, for Paste from a menu (the browser hands text over only on ⌘V).
     clip: Option<String>,
     /// The document before a slider drag began.
@@ -196,6 +208,8 @@ impl Editor {
         Editor {
             doc,
             history: History::default(),
+            tool_lock: false,
+            last_geo: Geo::Rect,
             clip: None,
             live_before: None,
             selection: Vec::new(),
@@ -263,6 +277,13 @@ impl Editor {
         self.selection = self.doc.duplicate(&ids, Vec2::new(24.0, 24.0));
         self.commit(before);
     }
+    /// After a shape is made: back to select, unless the tool is locked and lockable.
+    fn after_create(&mut self) {
+        if !(self.tool_lock && self.tool.lockable()) {
+            self.tool = Tool::Select;
+        }
+    }
+
     pub fn cut(&mut self, ctx: &egui::Context) {
         self.copy_selection(ctx);
         self.delete_selection();
@@ -334,6 +355,28 @@ impl Editor {
         self.camera.pan = self.view.size() / 2.0 - egui::vec2(c.x, c.y) * zoom;
     }
 
+    pub fn align(&mut self, how: Align) {
+        self.edit(|d, ids| d.align(ids, how));
+    }
+    pub fn distribute(&mut self, horizontal: bool) {
+        self.edit(|d, ids| d.distribute(ids, horizontal));
+    }
+    pub fn stack(&mut self, horizontal: bool) {
+        self.edit(|d, ids| d.stack(ids, horizontal));
+    }
+    pub fn stretch(&mut self, horizontal: bool) {
+        self.edit(|d, ids| d.stretch(ids, horizontal));
+    }
+
+    /// The canvas's place on screen.
+    pub fn view(&self) -> egui::Rect {
+        self.view
+    }
+    /// Pans so that the canvas point `p` sits in the middle of the view.
+    pub fn center_on(&mut self, p: Vec2) {
+        self.camera.pan = self.view.size() / 2.0 - egui::vec2(p.x, p.y) * self.camera.zoom;
+    }
+
     pub fn reorder(&mut self, to_front: bool) {
         self.edit(|d, ids| d.reorder(ids, to_front));
     }
@@ -370,7 +413,33 @@ impl Editor {
             .map_or(self.style, |s| s.style)
     }
 
+    /// The next zoom step up or down (0.05 … 8), skipping a step that is less than half a gap
+    /// away, about the view's centre.
+    pub fn zoom_step(&mut self, zoom_in: bool) {
+        const STEPS: [f32; 8] = [0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+        let z = self.camera.zoom;
+        let target = if zoom_in {
+            let mut it = STEPS.iter().copied().filter(|s| *s > z + 1e-4);
+            match (it.next(), it.next()) {
+                (Some(a), Some(b)) if a - z < (b - a) / 2.0 => b,
+                (Some(a), _) => a,
+                _ => z,
+            }
+        } else {
+            let mut it = STEPS.iter().rev().copied().filter(|s| *s < z - 1e-4);
+            match (it.next(), it.next()) {
+                (Some(a), Some(b)) if z - a < (a - b) / 2.0 => b,
+                (Some(a), _) => a,
+                _ => z,
+            }
+        };
+        self.zoom_by(target / z);
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
+        if let Tool::Geo(g) = tool {
+            self.last_geo = g;
+        }
         self.finish_text();
         self.tool = tool;
         if tool != Tool::Select {
@@ -552,11 +621,15 @@ impl Editor {
         if pressed(cmd, Key::A) {
             self.select_all();
         }
-        if pressed(cmd, Key::Equals) || pressed(cmd, Key::Plus) {
-            self.zoom_by(1.25);
+        if pressed(cmd, Key::Equals)
+            || pressed(cmd, Key::Plus)
+            || pressed(Modifiers::NONE, Key::Equals)
+            || pressed(Modifiers::NONE, Key::Plus)
+        {
+            self.zoom_step(true);
         }
-        if pressed(cmd, Key::Minus) {
-            self.zoom_by(0.8);
+        if pressed(cmd, Key::Minus) || pressed(Modifiers::NONE, Key::Minus) {
+            self.zoom_step(false);
         }
         if pressed(Modifiers::SHIFT, Key::Num1) {
             self.fit();
@@ -574,17 +647,20 @@ impl Editor {
             self.selection.clear();
             self.tool = Tool::Select;
         }
-        if pressed(Modifiers::SHIFT, Key::CloseBracket) {
-            self.reorder(true);
-        }
-        if pressed(Modifiers::SHIFT, Key::OpenBracket) {
-            self.reorder(false);
-        }
-        if pressed(Modifiers::NONE, Key::CloseBracket) {
+        if pressed(Modifiers::ALT, Key::CloseBracket) {
             self.reorder_step(true);
         }
-        if pressed(Modifiers::NONE, Key::OpenBracket) {
+        if pressed(Modifiers::ALT, Key::OpenBracket) {
             self.reorder_step(false);
+        }
+        if pressed(Modifiers::NONE, Key::CloseBracket) {
+            self.reorder(true);
+        }
+        if pressed(Modifiers::NONE, Key::OpenBracket) {
+            self.reorder(false);
+        }
+        if pressed(Modifiers::NONE, Key::G) {
+            self.set_tool(Tool::Geo(self.last_geo));
         }
         if !self.selection.is_empty() {
             for (key, d) in [
@@ -602,6 +678,27 @@ impl Editor {
                 };
                 self.edit(|doc, ids| doc.translate(ids, d * step));
             }
+        }
+        if pressed(Modifiers::ALT | Modifiers::SHIFT, Key::H) {
+            self.distribute(true);
+        }
+        if pressed(Modifiers::ALT | Modifiers::SHIFT, Key::V) {
+            self.distribute(false);
+        }
+        for (key, how) in [
+            (Key::A, Align::Left),
+            (Key::H, Align::CenterH),
+            (Key::D, Align::Right),
+            (Key::W, Align::Top),
+            (Key::V, Align::CenterV),
+            (Key::S, Align::Bottom),
+        ] {
+            if pressed(Modifiers::ALT, key) {
+                self.align(how);
+            }
+        }
+        if pressed(Modifiers::NONE, Key::Q) {
+            self.tool_lock = !self.tool_lock;
         }
         let tools = [
             (Key::V, Tool::Select),
@@ -850,7 +947,7 @@ impl Editor {
                         },
                     ),
                 };
-                self.tool = Tool::Select;
+                self.after_create();
                 if kind.is_none() {
                     self.start_text(id, before);
                 } else {
@@ -861,7 +958,7 @@ impl Editor {
             Tool::Text => {
                 let before = self.doc.clone();
                 let id = self.add_text_at(ui, w);
-                self.tool = Tool::Select;
+                self.after_create();
                 self.start_text(id, before);
             }
             Tool::Pen => {
@@ -1109,7 +1206,7 @@ impl Editor {
                     return;
                 }
                 let note = matches!(self.doc.get(&id).map(|s| &s.kind), Some(Kind::Note { .. }));
-                self.tool = Tool::Select;
+                self.after_create();
                 if note {
                     self.start_text(id, before);
                 } else {
@@ -1135,7 +1232,7 @@ impl Editor {
                     return;
                 }
                 if self.tool == Tool::Arrow {
-                    self.tool = Tool::Select;
+                    self.after_create();
                     self.selection = vec![id];
                 }
                 self.commit(before);

@@ -370,3 +370,62 @@ fn new_ids_skip_ids_already_taken() {
     .unwrap_or_default();
     assert_eq!(d.new_id(), "s2");
 }
+
+fn three_boxes() -> (Document, Vec<String>) {
+    let mut d = Document::default();
+    let ids = [
+        r(0.0, 0.0, 40.0, 20.0),
+        r(100.0, 50.0, 120.0, 90.0),
+        r(300.0, 10.0, 360.0, 30.0),
+    ]
+    .into_iter()
+    .map(|rect| {
+        d.add(
+            style(Color::Black),
+            Kind::Geo {
+                geo: Geo::Rect,
+                rect,
+                label: String::new(),
+            },
+        )
+    })
+    .collect();
+    (d, ids)
+}
+
+fn rect_of(d: &Document, id: &str) -> board_core::Rect {
+    d.get(id).and_then(|s| s.rect()).unwrap()
+}
+
+#[test]
+fn align_distribute_stack_and_stretch() {
+    use board_core::arrange::Align;
+    let (mut d, ids) = three_boxes();
+    d.align(&ids, Align::Top);
+    assert!(ids.iter().all(|id| rect_of(&d, id).min.y == 0.0));
+    d.align(&ids, Align::Right);
+    assert!(ids.iter().all(|id| rect_of(&d, id).max.x == 360.0));
+
+    // Distribute keeps the outer two and evens the gaps: widths 40 + 20 + 60 over 0..360.
+    let (mut d, ids) = three_boxes();
+    d.distribute(&ids, true);
+    assert_eq!(rect_of(&d, &ids[0]).min.x, 0.0);
+    assert_eq!(rect_of(&d, &ids[1]).min.x, 160.0);
+    assert_eq!(rect_of(&d, &ids[2]).min.x, 300.0);
+
+    let (mut d, ids) = three_boxes();
+    d.stack(&ids, true);
+    assert_eq!(rect_of(&d, &ids[1]).min.x, 50.0);
+    assert_eq!(rect_of(&d, &ids[2]).min.x, 80.0);
+
+    let (mut d, ids) = three_boxes();
+    d.stretch(&ids, false);
+    assert!(ids.iter().all(|id| {
+        let r = rect_of(&d, id);
+        r.min.y == 0.0 && r.max.y == 90.0
+    }));
+    // Two shapes are not enough to distribute.
+    let before = d.clone();
+    d.distribute(&ids[..2], true);
+    assert_eq!(d, before);
+}

@@ -174,6 +174,10 @@ pub struct TextEditing {
 pub struct Editor {
     pub doc: Document,
     pub history: History,
+    /// The last copy, for Paste from a menu (the browser hands text over only on ⌘V).
+    clip: Option<String>,
+    /// The document before a slider drag began.
+    live_before: Option<Document>,
     pub selection: Vec<String>,
     pub tool: Tool,
     pub style: Style,
@@ -191,6 +195,8 @@ impl Editor {
         Editor {
             doc,
             history: History::default(),
+            clip: None,
+            live_before: None,
             selection: Vec::new(),
             tool: Tool::Select,
             style: Style::default(),
@@ -256,6 +262,77 @@ impl Editor {
         self.selection = self.doc.duplicate(&ids, Vec2::new(24.0, 24.0));
         self.commit(before);
     }
+    pub fn cut(&mut self, ctx: &egui::Context) {
+        self.copy_selection(ctx);
+        self.delete_selection();
+    }
+    /// Paste from a menu: what this editor copied last.
+    pub fn paste_last(&mut self, ui: &egui::Ui) {
+        if let Some(text) = self.clip.clone() {
+            self.paste_text(ui, &text);
+        }
+    }
+    pub fn has_clip(&self) -> bool {
+        self.clip.is_some()
+    }
+    pub fn select_all(&mut self) {
+        self.finish_text();
+        self.tool = Tool::Select;
+        self.selection = self.doc.shapes.iter().map(|s| s.id.clone()).collect();
+    }
+    /// A right click: the shape under the pointer joins or becomes the selection, or the
+    /// selection clears on empty canvas.
+    pub fn context_select(&mut self, screen: Pos2) {
+        self.finish_text();
+        self.tool = Tool::Select;
+        let hit = self
+            .doc
+            .hit_test(self.to_world(screen), self.tolerance())
+            .map(|s| s.id.clone());
+        match hit {
+            Some(id) if self.selection.contains(&id) => {}
+            Some(id) => self.selection = vec![id],
+            None => self.selection.clear(),
+        }
+    }
+
+    /// The selected shapes alone, as a document (for Copy as SVG).
+    pub fn selection_doc(&self) -> Document {
+        let mut doc = Document {
+            shapes: self
+                .doc
+                .shapes
+                .iter()
+                .filter(|s| self.selection.contains(&s.id))
+                .cloned()
+                .collect(),
+            ..Document::default()
+        };
+        doc.settle_arrows();
+        doc
+    }
+
+    pub fn reorder_step(&mut self, forward: bool) {
+        self.edit(|d, ids| d.reorder_step(ids, forward));
+    }
+    /// Zooms to the selection (or the whole drawing without one), as large as fits, at most 100 %
+    /// for a drawing and up to the zoom limit for a selection.
+    pub fn zoom_to_selection(&mut self) {
+        let Some(b) = self.doc.bounds_of(&self.selection) else {
+            return;
+        };
+        if self.view.width() <= 0.0 {
+            return;
+        }
+        let b = b.expand(48.0);
+        let zoom = (self.view.width() / b.width())
+            .min(self.view.height() / b.height())
+            .clamp(MIN_ZOOM, 1.0);
+        self.camera.zoom = zoom;
+        let c = b.center();
+        self.camera.pan = self.view.size() / 2.0 - egui::vec2(c.x, c.y) * zoom;
+    }
+
     pub fn reorder(&mut self, to_front: bool) {
         self.edit(|d, ids| d.reorder(ids, to_front));
     }
@@ -264,6 +341,24 @@ impl Editor {
     pub fn restyle(&mut self, change: StyleChange) {
         change.apply(&mut self.style);
         self.edit(|d, ids| d.restyle(ids, change));
+    }
+
+    /// A style change while a slider is dragged: applied at once, recorded as one undo step
+    /// when the drag ends ([`Editor::restyle_end`]).
+    pub fn restyle_live(&mut self, change: StyleChange) {
+        if self.live_before.is_none() {
+            self.live_before = Some(self.doc.clone());
+        }
+        change.apply(&mut self.style);
+        let ids = self.selection.clone();
+        self.doc.restyle(&ids, change);
+        self.changed = true;
+    }
+
+    pub fn restyle_end(&mut self) {
+        if let Some(before) = self.live_before.take() {
+            self.commit(before);
+        }
     }
 
     /// The style the panel shows: the first selected shape's, or the one for new shapes.
@@ -373,7 +468,7 @@ impl Editor {
         self.style
     }
 
-    fn paste_text(&mut self, ui: &egui::Ui, text: &str) {
+    pub fn paste_text(&mut self, ui: &egui::Ui, text: &str) {
         let before = self.doc.clone();
         if let Some(json) = text.strip_prefix(CLIP_PREFIX) {
             let Ok(mut shapes) = serde_json::from_str::<Vec<Shape>>(json) else {
@@ -412,7 +507,7 @@ impl Editor {
         self.commit(before);
     }
 
-    fn copy_selection(&self, ctx: &egui::Context) {
+    pub fn copy_selection(&mut self, ctx: &egui::Context) {
         let shapes: Vec<&Shape> = self
             .doc
             .shapes
@@ -422,7 +517,9 @@ impl Editor {
         if !shapes.is_empty()
             && let Ok(json) = serde_json::to_string(&shapes)
         {
-            ctx.copy_text(format!("{CLIP_PREFIX}{json}"));
+            let text = format!("{CLIP_PREFIX}{json}");
+            self.clip = Some(text.clone());
+            ctx.copy_text(text);
         }
     }
 
@@ -435,10 +532,7 @@ impl Editor {
         for e in &events {
             match e {
                 egui::Event::Copy => self.copy_selection(&ctx),
-                egui::Event::Cut => {
-                    self.copy_selection(&ctx);
-                    self.delete_selection();
-                }
+                egui::Event::Cut => self.cut(&ctx),
                 egui::Event::Paste(text) => self.paste_text(ui, text),
                 _ => {}
             }
@@ -455,8 +549,7 @@ impl Editor {
             self.duplicate();
         }
         if pressed(cmd, Key::A) {
-            self.tool = Tool::Select;
-            self.selection = self.doc.shapes.iter().map(|s| s.id.clone()).collect();
+            self.select_all();
         }
         if pressed(cmd, Key::Equals) || pressed(cmd, Key::Plus) {
             self.zoom_by(1.25);
@@ -466,6 +559,9 @@ impl Editor {
         }
         if pressed(Modifiers::SHIFT, Key::Num1) {
             self.fit();
+        }
+        if pressed(Modifiers::SHIFT, Key::Num2) {
+            self.zoom_to_selection();
         }
         if pressed(Modifiers::SHIFT, Key::Num0) {
             self.reset_zoom();
@@ -477,11 +573,17 @@ impl Editor {
             self.selection.clear();
             self.tool = Tool::Select;
         }
-        if pressed(Modifiers::NONE, Key::CloseBracket) {
+        if pressed(Modifiers::SHIFT, Key::CloseBracket) {
             self.reorder(true);
         }
-        if pressed(Modifiers::NONE, Key::OpenBracket) {
+        if pressed(Modifiers::SHIFT, Key::OpenBracket) {
             self.reorder(false);
+        }
+        if pressed(Modifiers::NONE, Key::CloseBracket) {
+            self.reorder_step(true);
+        }
+        if pressed(Modifiers::NONE, Key::OpenBracket) {
+            self.reorder_step(false);
         }
         if !self.selection.is_empty() {
             for (key, d) in [
@@ -505,11 +607,11 @@ impl Editor {
             (Key::H, Tool::Hand),
             (Key::R, Tool::Geo(Geo::Rect)),
             (Key::O, Tool::Geo(Geo::Ellipse)),
-            (Key::D, Tool::Geo(Geo::Diamond)),
-            (Key::G, Tool::Geo(Geo::Triangle)),
             (Key::L, Tool::Line),
             (Key::A, Tool::Arrow),
-            (Key::P, Tool::Pen),
+            (Key::D, Tool::Pen),
+            (Key::B, Tool::Pen),
+            (Key::X, Tool::Pen),
             (Key::T, Tool::Text),
             (Key::N, Tool::Note),
             (Key::E, Tool::Eraser),
@@ -558,7 +660,8 @@ impl Editor {
     }
 
     /// Shows the canvas filling `ui`, handles input on it and paints the board.
-    pub fn show(&mut self, ui: &mut egui::Ui, look: &Look) {
+    /// Draws the canvas and handles its input; the response is the canvas's, for a context menu.
+    pub fn show(&mut self, ui: &mut egui::Ui, look: &Look) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if self.view == egui::Rect::NOTHING {
             self.view = rect;
@@ -570,6 +673,7 @@ impl Editor {
         self.pointer(ui, &response);
         self.paint(ui, look);
         self.text_overlay(ui, look);
+        response
     }
 
     fn navigate(&mut self, ui: &egui::Ui, response: &egui::Response) {
@@ -772,7 +876,7 @@ impl Editor {
     /// Notes default to yellow unless a colour was picked for them.
     fn note_style(&self) -> Style {
         let mut s = self.new_shape_style();
-        if s.color == Color::Ink {
+        if s.color == Color::Black {
             s.color = Color::Yellow;
         }
         s
@@ -1188,14 +1292,40 @@ impl Editor {
         hide_text: bool,
     ) {
         let z = self.camera.zoom;
-        let alpha = if faded { 0.25 } else { 1.0 };
+        let alpha = if faded { 0.25 } else { 1.0 } * s.style.alpha();
         let [r, g, b] = s.style.color.rgb(theme);
         let color = Color32::from_rgb(r, g, b).gamma_multiply(alpha);
-        let width = (s.style.size.stroke_width() * z).max(0.75);
+        let world_width = s.style.size.stroke_width();
+        let width = (world_width * z).max(0.75);
         let stroke = Stroke::new(width, color);
-        let fill = s.style.fill.alpha().map_or(Color32::TRANSPARENT, |a| {
-            Color32::from_rgba_unmultiplied(r, g, b, (a * 255.0 * alpha) as u8)
-        });
+        let fill = s
+            .style
+            .fill
+            .rgb(s.style.color, theme)
+            .map_or(Color32::TRANSPARENT, |[fr, fg, fb]| {
+                Color32::from_rgb(fr, fg, fb).gamma_multiply(alpha)
+            });
+        let amp = s.style.dash.wobble(world_width);
+        let seed = board_core::geom::seed(&s.id);
+        // A path in canvas units on screen, redrawn by hand when the dash is "draw".
+        let path = |pts: &[board_core::Vec2], closed: bool| -> (Vec<Pos2>, Dash) {
+            match amp {
+                Some(a) => (
+                    board_core::geom::wobble(pts, closed, seed, a)
+                        .iter()
+                        .map(|p| self.to_screen(*p))
+                        .collect(),
+                    Dash::Solid,
+                ),
+                None => {
+                    let mut v: Vec<Pos2> = pts.iter().map(|p| self.to_screen(*p)).collect();
+                    if closed && let Some(f) = v.first().copied() {
+                        v.push(f);
+                    }
+                    (v, s.style.dash)
+                }
+            }
+        };
         let font = |size: Size| {
             FontId::new(
                 (size.font_px() * z).clamp(1.0, 200.0),
@@ -1206,17 +1336,47 @@ impl Editor {
         match &s.kind {
             Kind::Geo { geo, rect, label } => {
                 let sr = self.screen_rect(rect);
-                let solid = s.style.dash == Dash::Solid;
+                let poly = s.outline().unwrap_or_default();
+                // Fill, hatching, outline.
                 match geo {
-                    Geo::Rect if solid => {
-                        painter.rect(sr, 6.0 * z, fill, stroke, StrokeKind::Middle);
+                    Geo::Rect => {
+                        painter.rect_filled(sr, 6.0 * z, fill);
                     }
-                    Geo::Ellipse if solid => {
+                    Geo::Ellipse => {
                         painter.add(egui::Shape::ellipse_filled(
                             sr.center(),
                             sr.size() / 2.0,
                             fill,
                         ));
+                    }
+                    _ if fill != Color32::TRANSPARENT => {
+                        let mut mesh = egui::Mesh::default();
+                        for p in &poly {
+                            mesh.colored_vertex(self.to_screen(*p), fill);
+                        }
+                        for [a, b, c] in board_core::geom::triangulate(&poly) {
+                            mesh.add_triangle(a as u32, b as u32, c as u32);
+                        }
+                        painter.add(egui::Shape::mesh(mesh));
+                    }
+                    _ => {}
+                }
+                if let Some(gap) = s.style.fill.hatch_spacing() {
+                    let [hr, hg, hb] = board_core::style::mix(theme.paper(), [r, g, b], 0.75);
+                    let hs = Stroke::new(
+                        ((world_width * 0.5).clamp(1.0, 2.0) * z).max(0.5),
+                        Color32::from_rgb(hr, hg, hb).gamma_multiply(alpha),
+                    );
+                    for (a, b) in board_core::geom::hatch(&poly, gap) {
+                        painter.line_segment([self.to_screen(a), self.to_screen(b)], hs);
+                    }
+                }
+                let plain = amp.is_none() && s.style.dash == Dash::Solid;
+                match geo {
+                    Geo::Rect if plain => {
+                        painter.rect_stroke(sr, 6.0 * z, stroke, StrokeKind::Middle);
+                    }
+                    Geo::Ellipse if plain => {
                         painter.add(egui::Shape::ellipse_stroke(
                             sr.center(),
                             sr.size() / 2.0,
@@ -1224,15 +1384,13 @@ impl Editor {
                         ));
                     }
                     _ => {
-                        let pts: Vec<Pos2> = s
-                            .outline()
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|p| self.to_screen(*p))
-                            .collect();
-                        painter.add(egui::Shape::convex_polygon(pts.clone(), fill, Stroke::NONE));
-                        self.outline(painter, pts, true, stroke, s.style.dash);
+                        let (pts, dash) = path(&poly, true);
+                        self.outline(painter, pts, false, stroke, dash);
                     }
+                }
+                for mark in board_core::outline::geo_marks(*geo, rect) {
+                    let (pts, dash) = path(&mark, false);
+                    self.outline(painter, pts, false, stroke, dash);
                 }
                 if !label.is_empty() && !hide_text {
                     let g = painter.layout(
@@ -1252,10 +1410,14 @@ impl Editor {
                 let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (18.0 * alpha) as u8);
                 painter.rect_filled(sr.translate(egui::vec2(0.0, 2.0 * z)), 4.0 * z, shadow);
                 let [pr, pg, pb] = theme.paper();
-                painter.rect_filled(sr, 4.0 * z, Color32::from_rgb(pr, pg, pb));
+                painter.rect_filled(
+                    sr,
+                    4.0 * z,
+                    Color32::from_rgb(pr, pg, pb).gamma_multiply(alpha),
+                );
                 painter.rect_filled(sr, 4.0 * z, tint);
                 if !text.is_empty() && !hide_text {
-                    let [ir, ig, ib] = Color::Ink.rgb(theme);
+                    let [ir, ig, ib] = Color::Black.rgb(theme);
                     let ink = Color32::from_rgb(ir, ig, ib).gamma_multiply(alpha);
                     let pad = NOTE_PADDING * z;
                     let g = painter.layout(
@@ -1276,8 +1438,8 @@ impl Editor {
                 }
             }
             Kind::Line { points } => {
-                let pts: Vec<Pos2> = points.iter().map(|p| self.to_screen(*p)).collect();
-                self.outline(painter, pts, false, stroke, s.style.dash);
+                let (pts, dash) = path(points, false);
+                self.outline(painter, pts, false, stroke, dash);
             }
             Kind::Pen { points } => {
                 let pts: Vec<Pos2> = points.iter().map(|p| self.to_screen(*p)).collect();
@@ -1291,13 +1453,8 @@ impl Editor {
                 let Some((a, b)) = self.doc.arrow_points(s) else {
                     return;
                 };
-                self.outline(
-                    painter,
-                    vec![self.to_screen(a), self.to_screen(b)],
-                    false,
-                    stroke,
-                    s.style.dash,
-                );
+                let (pts, dash) = path(&[a, b], false);
+                self.outline(painter, pts, false, stroke, dash);
                 if let Some((l, r)) = arrow_head(a, b, s.style.size.stroke_width()) {
                     let pts = vec![self.to_screen(l), self.to_screen(b), self.to_screen(r)];
                     painter.add(egui::Shape::line(pts, stroke));
@@ -1327,7 +1484,7 @@ impl Editor {
             pts.push(f);
         }
         match dash {
-            Dash::Solid => {
+            Dash::Solid | Dash::Draw => {
                 painter.add(egui::Shape::line(pts, stroke));
             }
             Dash::Dashed => {
@@ -1362,7 +1519,7 @@ impl Editor {
             FontFamily::Name(HAND.into()),
         );
         let [r, g, b] = match shape.kind {
-            Kind::Note { .. } => Color::Ink.rgb(look.theme),
+            Kind::Note { .. } => Color::Black.rgb(look.theme),
             _ => shape.style.color.rgb(look.theme),
         };
         let color = Color32::from_rgb(r, g, b);
@@ -1456,6 +1613,6 @@ fn handle_opposite(h: Handle) -> Handle {
 
 /// The style panel's choices, in display order.
 pub const SIZES: [Size; 4] = Size::ALL;
-pub const FILLS: [Fill; 3] = Fill::ALL;
-pub const DASHES: [Dash; 3] = Dash::ALL;
-pub const COLORS: [Color; 8] = Color::ALL;
+pub const FILLS: [Fill; 5] = Fill::ALL;
+pub const DASHES: [Dash; 4] = Dash::ALL;
+pub const COLORS: [Color; 13] = Color::ALL;

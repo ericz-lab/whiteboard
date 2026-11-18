@@ -6,55 +6,88 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Color {
+    /// The text colour: near black on light paper, near white on dark. Stored as `ink` before.
     #[default]
-    Ink,
+    #[serde(alias = "ink")]
+    Black,
     Grey,
-    Red,
-    Orange,
-    Yellow,
-    Green,
-    Blue,
+    LightViolet,
     Violet,
+    Blue,
+    LightBlue,
+    Yellow,
+    Orange,
+    Green,
+    LightGreen,
+    LightRed,
+    Red,
+    White,
 }
 
 impl Color {
-    pub const ALL: [Color; 8] = [
-        Color::Ink,
+    /// In the order of the style panel, four to a row.
+    pub const ALL: [Color; 13] = [
+        Color::Black,
         Color::Grey,
-        Color::Red,
-        Color::Orange,
-        Color::Yellow,
-        Color::Green,
-        Color::Blue,
+        Color::LightViolet,
         Color::Violet,
+        Color::Blue,
+        Color::LightBlue,
+        Color::Yellow,
+        Color::Orange,
+        Color::Green,
+        Color::LightGreen,
+        Color::LightRed,
+        Color::Red,
+        Color::White,
     ];
 
     /// The stroke colour for a theme, as RGB.
     pub fn rgb(self, theme: Theme) -> [u8; 3] {
-        match (self, theme) {
-            (Color::Ink, Theme::Light) => [0x1d, 0x1d, 0x1f],
-            (Color::Ink, Theme::Dark) => [0xec, 0xec, 0xee],
-            (Color::Grey, Theme::Light) => [0x86, 0x86, 0x8b],
-            (Color::Grey, Theme::Dark) => [0x9a, 0x9a, 0xa0],
-            (Color::Red, Theme::Light) => [0xe0, 0x3e, 0x44],
-            (Color::Red, Theme::Dark) => [0xff, 0x6b, 0x70],
-            (Color::Orange, Theme::Light) => [0xe8, 0x6a, 0x10],
-            (Color::Orange, Theme::Dark) => [0xff, 0x91, 0x47],
-            (Color::Yellow, Theme::Light) => [0xd9, 0x9a, 0x00],
-            (Color::Yellow, Theme::Dark) => [0xff, 0xd3, 0x3d],
-            (Color::Green, Theme::Light) => [0x22, 0x9a, 0x5c],
-            (Color::Green, Theme::Dark) => [0x4c, 0xd4, 0x8e],
-            (Color::Blue, Theme::Light) => [0x1f, 0x6f, 0xd1],
-            (Color::Blue, Theme::Dark) => [0x5c, 0xa8, 0xff],
-            (Color::Violet, Theme::Light) => [0x7e, 0x4c, 0xc4],
-            (Color::Violet, Theme::Dark) => [0xb9, 0x8a, 0xf2],
-        }
+        let light = theme == Theme::Light;
+        let hex: u32 = match self {
+            Color::Black if light => 0x1d1d1d,
+            Color::Black => 0xf2f2f2,
+            Color::Grey if light => 0x9fa8b2,
+            Color::Grey => 0x9398b0,
+            Color::LightViolet if light => 0xe085f4,
+            Color::LightViolet => 0xe599f7,
+            Color::Violet if light => 0xae3ec9,
+            Color::Violet => 0xc77cff,
+            Color::Blue if light => 0x4465e9,
+            Color::Blue => 0x4f72fc,
+            Color::LightBlue if light => 0x4ba1f1,
+            Color::LightBlue => 0x5fb3f8,
+            Color::Yellow if light => 0xf1ac4b,
+            Color::Yellow => 0xffc034,
+            Color::Orange if light => 0xe16919,
+            Color::Orange => 0xf76707,
+            Color::Green if light => 0x099268,
+            Color::Green => 0x2f9e77,
+            Color::LightGreen if light => 0x4cb05e,
+            Color::LightGreen => 0x40c057,
+            Color::LightRed if light => 0xf87777,
+            Color::LightRed => 0xff8787,
+            Color::Red if light => 0xe03131,
+            Color::Red => 0xfa5252,
+            Color::White => 0xffffff,
+        };
+        [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
     }
 
     pub fn hex(self, theme: Theme) -> String {
-        let [r, g, b] = self.rgb(theme);
-        format!("#{r:02x}{g:02x}{b:02x}")
+        hex(self.rgb(theme))
     }
+}
+
+pub fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// `a` moved towards `b` by `t` (0 = `a`, 1 = `b`).
+pub fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,22 +109,44 @@ impl Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Fill {
+    /// See-through.
     #[default]
     None,
+    /// The paper's colour: hides what is behind, keeps the outline alone.
     Semi,
+    /// A light tint of the stroke colour.
     Solid,
+    /// The tint with diagonal hatching.
+    Pattern,
+    /// The stroke colour itself.
+    Fill,
 }
 
 impl Fill {
-    pub const ALL: [Fill; 3] = [Fill::None, Fill::Semi, Fill::Solid];
+    pub const ALL: [Fill; 5] = [
+        Fill::None,
+        Fill::Semi,
+        Fill::Solid,
+        Fill::Pattern,
+        Fill::Fill,
+    ];
 
-    /// Opacity of the fill tint over the paper; `None` paints nothing.
-    pub fn alpha(self) -> Option<f32> {
+    /// The opaque fill colour for a stroke colour, or `None` for no fill.
+    pub fn rgb(self, color: Color, theme: Theme) -> Option<[u8; 3]> {
+        let paper = theme.paper();
+        let c = color.rgb(theme);
+        let tint = if theme == Theme::Light { 0.2 } else { 0.28 };
         match self {
             Fill::None => None,
-            Fill::Semi => Some(0.14),
-            Fill::Solid => Some(0.42),
+            Fill::Semi => Some(paper),
+            Fill::Solid | Fill::Pattern => Some(mix(paper, c, tint)),
+            Fill::Fill => Some(mix(paper, c, 0.85)),
         }
+    }
+
+    /// Distance between hatch lines, in canvas units; `None` without hatching.
+    pub fn hatch_spacing(self) -> Option<f32> {
+        (self == Fill::Pattern).then_some(8.0)
     }
 }
 
@@ -129,30 +184,62 @@ impl Size {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dash {
+    /// Hand drawn: a solid line with a slight, repeatable wobble.
     #[default]
+    Draw,
     Solid,
     Dashed,
     Dotted,
 }
 
 impl Dash {
-    pub const ALL: [Dash; 3] = [Dash::Solid, Dash::Dashed, Dash::Dotted];
+    /// In the order of the style panel.
+    pub const ALL: [Dash; 4] = [Dash::Draw, Dash::Dashed, Dash::Dotted, Dash::Solid];
 
-    /// Dash and gap lengths for a stroke width; empty for a solid line.
+    /// Dash and gap lengths for a stroke width; empty for a continuous line.
     pub fn pattern(self, width: f32) -> Vec<f32> {
         match self {
-            Dash::Solid => vec![],
+            Dash::Draw | Dash::Solid => vec![],
             Dash::Dashed => vec![width * 4.0, width * 3.0],
             Dash::Dotted => vec![width * 0.1, width * 2.5],
         }
     }
+
+    /// How far a hand-drawn line strays from its path, for a stroke width.
+    pub fn wobble(self, width: f32) -> Option<f32> {
+        (self == Dash::Draw).then(|| (0.9 + width * 0.25).min(2.6))
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Opacity in percent, 10 to 100.
+pub const MIN_OPACITY: u8 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
     pub color: Color,
     pub fill: Fill,
     pub size: Size,
     pub dash: Dash,
+    /// Percent; values outside 10–100 are read as the nearest end.
+    pub opacity: u8,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            color: Color::default(),
+            fill: Fill::default(),
+            size: Size::default(),
+            dash: Dash::default(),
+            opacity: 100,
+        }
+    }
+}
+
+impl Style {
+    /// Opacity as a factor, 0.1 to 1.
+    pub fn alpha(&self) -> f32 {
+        f32::from(self.opacity.clamp(MIN_OPACITY, 100)) / 100.0
+    }
 }

@@ -93,7 +93,7 @@ fn showcase() -> Document {
         },
     );
     d.add(
-        style(Color::Ink),
+        style(Color::Black),
         Kind::Arrow {
             start: End {
                 point: Vec2::ZERO,
@@ -118,7 +118,7 @@ fn showcase() -> Document {
     );
     d.add(
         Style {
-            color: Color::Ink,
+            color: Color::Black,
             size: Size::L,
             ..Style::default()
         },
@@ -158,6 +158,30 @@ fn showcase() -> Document {
                 .collect(),
         },
     );
+    // Every geo outline once, cycling through the fills and dashes, with one translucent.
+    for (i, geo) in Geo::ALL.iter().enumerate() {
+        let col = (i % 5) as f32;
+        let row = (i / 5) as f32;
+        d.add(
+            Style {
+                color: Color::ALL[i % Color::ALL.len()],
+                fill: Fill::ALL[i % Fill::ALL.len()],
+                dash: Dash::ALL[i % Dash::ALL.len()],
+                opacity: if i == 7 { 60 } else { 100 },
+                ..Style::default()
+            },
+            Kind::Geo {
+                geo: *geo,
+                rect: r(
+                    560.0 + col * 130.0,
+                    row * 110.0,
+                    670.0 + col * 130.0,
+                    90.0 + row * 110.0,
+                ),
+                label: String::new(),
+            },
+        );
+    }
     d.settle_arrows();
     d
 }

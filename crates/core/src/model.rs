@@ -8,9 +8,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{
-    Rect, Vec2, distance_to_polyline, ellipse_polygon, point_in_polygon, segment_polygon_hit,
-};
+use crate::geom::{Rect, Vec2, distance_to_polyline, point_in_polygon, segment_polygon_hit};
 use crate::style::Style;
 
 /// The document format this build writes; a newer one is refused instead of half-read.
@@ -88,12 +86,49 @@ pub enum Kind {
 pub enum Geo {
     Rect,
     Ellipse,
-    Diamond,
     Triangle,
+    Diamond,
+    Pentagon,
+    Hexagon,
+    Octagon,
+    Star,
+    Rhombus,
+    Rhombus2,
+    Oval,
+    Trapezoid,
+    ArrowRight,
+    ArrowLeft,
+    ArrowUp,
+    ArrowDown,
+    XBox,
+    CheckBox,
+    Cloud,
+    Heart,
 }
 
 impl Geo {
-    pub const ALL: [Geo; 4] = [Geo::Rect, Geo::Ellipse, Geo::Diamond, Geo::Triangle];
+    pub const ALL: [Geo; 20] = [
+        Geo::Rect,
+        Geo::Ellipse,
+        Geo::Triangle,
+        Geo::Diamond,
+        Geo::Pentagon,
+        Geo::Hexagon,
+        Geo::Octagon,
+        Geo::Star,
+        Geo::Rhombus,
+        Geo::Rhombus2,
+        Geo::Oval,
+        Geo::Trapezoid,
+        Geo::ArrowRight,
+        Geo::ArrowLeft,
+        Geo::ArrowUp,
+        Geo::ArrowDown,
+        Geo::XBox,
+        Geo::CheckBox,
+        Geo::Cloud,
+        Geo::Heart,
+    ];
 }
 
 /// One end of an arrow. `point` is where the end was last drawn; while `bind` names a shape,
@@ -162,24 +197,7 @@ impl Shape {
     pub fn outline(&self) -> Option<Vec<Vec2>> {
         let r = match &self.kind {
             Kind::Geo { geo, rect, .. } => {
-                return Some(match geo {
-                    Geo::Rect => corners(rect),
-                    Geo::Ellipse => ellipse_polygon(rect, 48),
-                    Geo::Diamond => {
-                        let c = rect.center();
-                        vec![
-                            Vec2::new(c.x, rect.min.y),
-                            Vec2::new(rect.max.x, c.y),
-                            Vec2::new(c.x, rect.max.y),
-                            Vec2::new(rect.min.x, c.y),
-                        ]
-                    }
-                    Geo::Triangle => vec![
-                        Vec2::new(rect.center().x, rect.min.y),
-                        rect.max,
-                        Vec2::new(rect.min.x, rect.max.y),
-                    ],
-                });
+                return Some(crate::outline::geo_outline(*geo, rect));
             }
             Kind::Note { rect, .. } | Kind::Text { rect, .. } => rect,
             _ => return None,
@@ -596,6 +614,30 @@ impl Document {
     }
 
     /// Moves shapes to the top (`true`) or bottom of the paint order, keeping their own order.
+    /// Moves each of `ids` one place forward (towards the top) or backward, past the nearest
+    /// shape that is not moving; shapes already at the end stay.
+    pub fn reorder_step(&mut self, ids: &[String], forward: bool) {
+        let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let n = self.shapes.len();
+        if forward {
+            for i in (0..n.saturating_sub(1)).rev() {
+                if set.contains(self.shapes[i].id.as_str())
+                    && !set.contains(self.shapes[i + 1].id.as_str())
+                {
+                    self.shapes.swap(i, i + 1);
+                }
+            }
+        } else {
+            for i in 1..n {
+                if set.contains(self.shapes[i].id.as_str())
+                    && !set.contains(self.shapes[i - 1].id.as_str())
+                {
+                    self.shapes.swap(i, i - 1);
+                }
+            }
+        }
+    }
+
     pub fn reorder(&mut self, ids: &[String], to_front: bool) {
         let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let (picked, rest): (Vec<Shape>, Vec<Shape>) = std::mem::take(&mut self.shapes)
@@ -628,6 +670,8 @@ pub struct StyleChange {
     pub fill: Option<crate::style::Fill>,
     pub size: Option<crate::style::Size>,
     pub dash: Option<crate::style::Dash>,
+    /// Percent, 10 to 100.
+    pub opacity: Option<u8>,
 }
 
 impl StyleChange {
@@ -643,6 +687,9 @@ impl StyleChange {
         }
         if let Some(v) = self.dash {
             style.dash = v;
+        }
+        if let Some(v) = self.opacity {
+            style.opacity = v.clamp(crate::style::MIN_OPACITY, 100);
         }
     }
 }

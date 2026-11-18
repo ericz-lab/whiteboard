@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "next_id": 10,
+  "next_id": 30,
   "shapes": [
     {
       "id": "s1",
@@ -8,7 +8,8 @@
         "color": "blue",
         "fill": "semi",
         "size": "m",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "geo",
       "geo": "rect",
@@ -30,7 +31,8 @@
         "color": "green",
         "fill": "solid",
         "size": "m",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "geo",
       "geo": "ellipse",
@@ -52,7 +54,8 @@
         "color": "violet",
         "fill": "none",
         "size": "m",
-        "dash": "dashed"
+        "dash": "dashed",
+        "opacity": 100
       },
       "type": "geo",
       "geo": "diamond",
@@ -74,7 +77,8 @@
         "color": "red",
         "fill": "none",
         "size": "m",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "geo",
       "geo": "triangle",
@@ -93,10 +97,11 @@
     {
       "id": "s5",
       "style": {
-        "color": "ink",
+        "color": "black",
         "fill": "none",
         "size": "m",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "arrow",
       "start": {
@@ -121,7 +126,8 @@
         "color": "yellow",
         "fill": "none",
         "size": "m",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "note",
       "rect": {
@@ -139,10 +145,11 @@
     {
       "id": "s7",
       "style": {
-        "color": "ink",
+        "color": "black",
         "fill": "none",
         "size": "l",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "text",
       "rect": {
@@ -163,7 +170,8 @@
         "color": "orange",
         "fill": "none",
         "size": "m",
-        "dash": "dotted"
+        "dash": "dotted",
+        "opacity": 100
       },
       "type": "line",
       "points": [
@@ -187,7 +195,8 @@
         "color": "grey",
         "fill": "none",
         "size": "xl",
-        "dash": "solid"
+        "dash": "draw",
+        "opacity": 100
       },
       "type": "pen",
       "points": [
@@ -240,6 +249,466 @@
           "y": 411.76437
         }
       ]
+    },
+    {
+      "id": "s10",
+      "style": {
+        "color": "black",
+        "fill": "none",
+        "size": "m",
+        "dash": "draw",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "rect",
+      "rect": {
+        "min": {
+          "x": 560.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 670.0,
+          "y": 90.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s11",
+      "style": {
+        "color": "grey",
+        "fill": "semi",
+        "size": "m",
+        "dash": "dashed",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "ellipse",
+      "rect": {
+        "min": {
+          "x": 690.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 800.0,
+          "y": 90.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s12",
+      "style": {
+        "color": "light_violet",
+        "fill": "solid",
+        "size": "m",
+        "dash": "dotted",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "triangle",
+      "rect": {
+        "min": {
+          "x": 820.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 930.0,
+          "y": 90.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s13",
+      "style": {
+        "color": "violet",
+        "fill": "pattern",
+        "size": "m",
+        "dash": "solid",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "diamond",
+      "rect": {
+        "min": {
+          "x": 950.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 1060.0,
+          "y": 90.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s14",
+      "style": {
+        "color": "blue",
+        "fill": "fill",
+        "size": "m",
+        "dash": "draw",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "pentagon",
+      "rect": {
+        "min": {
+          "x": 1080.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 1190.0,
+          "y": 90.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s15",
+      "style": {
+        "color": "light_blue",
+        "fill": "none",
+        "size": "m",
+        "dash": "dashed",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "hexagon",
+      "rect": {
+        "min": {
+          "x": 560.0,
+          "y": 110.0
+        },
+        "max": {
+          "x": 670.0,
+          "y": 200.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s16",
+      "style": {
+        "color": "yellow",
+        "fill": "semi",
+        "size": "m",
+        "dash": "dotted",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "octagon",
+      "rect": {
+        "min": {
+          "x": 690.0,
+          "y": 110.0
+        },
+        "max": {
+          "x": 800.0,
+          "y": 200.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s17",
+      "style": {
+        "color": "orange",
+        "fill": "solid",
+        "size": "m",
+        "dash": "solid",
+        "opacity": 60
+      },
+      "type": "geo",
+      "geo": "star",
+      "rect": {
+        "min": {
+          "x": 820.0,
+          "y": 110.0
+        },
+        "max": {
+          "x": 930.0,
+          "y": 200.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s18",
+      "style": {
+        "color": "green",
+        "fill": "pattern",
+        "size": "m",
+        "dash": "draw",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "rhombus",
+      "rect": {
+        "min": {
+          "x": 950.0,
+          "y": 110.0
+        },
+        "max": {
+          "x": 1060.0,
+          "y": 200.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s19",
+      "style": {
+        "color": "light_green",
+        "fill": "fill",
+        "size": "m",
+        "dash": "dashed",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "rhombus2",
+      "rect": {
+        "min": {
+          "x": 1080.0,
+          "y": 110.0
+        },
+        "max": {
+          "x": 1190.0,
+          "y": 200.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s20",
+      "style": {
+        "color": "light_red",
+        "fill": "none",
+        "size": "m",
+        "dash": "dotted",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "oval",
+      "rect": {
+        "min": {
+          "x": 560.0,
+          "y": 220.0
+        },
+        "max": {
+          "x": 670.0,
+          "y": 310.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s21",
+      "style": {
+        "color": "red",
+        "fill": "semi",
+        "size": "m",
+        "dash": "solid",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "trapezoid",
+      "rect": {
+        "min": {
+          "x": 690.0,
+          "y": 220.0
+        },
+        "max": {
+          "x": 800.0,
+          "y": 310.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s22",
+      "style": {
+        "color": "white",
+        "fill": "solid",
+        "size": "m",
+        "dash": "draw",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "arrow_right",
+      "rect": {
+        "min": {
+          "x": 820.0,
+          "y": 220.0
+        },
+        "max": {
+          "x": 930.0,
+          "y": 310.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s23",
+      "style": {
+        "color": "black",
+        "fill": "pattern",
+        "size": "m",
+        "dash": "dashed",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "arrow_left",
+      "rect": {
+        "min": {
+          "x": 950.0,
+          "y": 220.0
+        },
+        "max": {
+          "x": 1060.0,
+          "y": 310.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s24",
+      "style": {
+        "color": "grey",
+        "fill": "fill",
+        "size": "m",
+        "dash": "dotted",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "arrow_up",
+      "rect": {
+        "min": {
+          "x": 1080.0,
+          "y": 220.0
+        },
+        "max": {
+          "x": 1190.0,
+          "y": 310.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s25",
+      "style": {
+        "color": "light_violet",
+        "fill": "none",
+        "size": "m",
+        "dash": "solid",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "arrow_down",
+      "rect": {
+        "min": {
+          "x": 560.0,
+          "y": 330.0
+        },
+        "max": {
+          "x": 670.0,
+          "y": 420.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s26",
+      "style": {
+        "color": "violet",
+        "fill": "semi",
+        "size": "m",
+        "dash": "draw",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "x_box",
+      "rect": {
+        "min": {
+          "x": 690.0,
+          "y": 330.0
+        },
+        "max": {
+          "x": 800.0,
+          "y": 420.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s27",
+      "style": {
+        "color": "blue",
+        "fill": "solid",
+        "size": "m",
+        "dash": "dashed",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "check_box",
+      "rect": {
+        "min": {
+          "x": 820.0,
+          "y": 330.0
+        },
+        "max": {
+          "x": 930.0,
+          "y": 420.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s28",
+      "style": {
+        "color": "light_blue",
+        "fill": "pattern",
+        "size": "m",
+        "dash": "dotted",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "cloud",
+      "rect": {
+        "min": {
+          "x": 950.0,
+          "y": 330.0
+        },
+        "max": {
+          "x": 1060.0,
+          "y": 420.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s29",
+      "style": {
+        "color": "yellow",
+        "fill": "fill",
+        "size": "m",
+        "dash": "solid",
+        "opacity": 100
+      },
+      "type": "geo",
+      "geo": "heart",
+      "rect": {
+        "min": {
+          "x": 1080.0,
+          "y": 330.0
+        },
+        "max": {
+          "x": 1190.0,
+          "y": 420.0
+        }
+      },
+      "label": ""
     }
   ]
 }

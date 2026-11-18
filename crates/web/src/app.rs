@@ -4,7 +4,7 @@
 //! English with a visible 中 / EN switch, a system → light → dark theme button that survives a
 //! reload, and the panel's accent colour.
 
-use board_core::{Color, Dash, Fill, Geo, Size, StyleChange, Theme, svg};
+use board_core::{Color, Dash, Fill, Geo, Size, StyleChange, Theme};
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{
     Color32, FontData, FontDefinitions, FontFamily, Pos2, RichText, Sense, Stroke, StrokeKind,
@@ -12,8 +12,10 @@ use egui::{
 };
 
 use crate::api::{Api, Msg, Saved, Summary};
-use crate::editor::{COLORS, DASHES, Editor, FILLS, HAND, Look, SIZES, Tool};
+use crate::editor::{COLORS, DASHES, Editor, FILLS, HAND, Look, SIZES};
 use crate::platform;
+
+mod chrome;
 
 /// Must match the preload link in web/index.html, query included, or the font downloads twice.
 /// Bump `v` when the font file changes: the server caches versioned URLs for a year.
@@ -96,6 +98,8 @@ pub struct WhiteboardApp {
     booted: bool,
     /// The first load failed: shown instead of the spinner, retried every few seconds.
     load_failed: Option<f64>,
+    /// The geo shape the tool bar's shape button stands for: the last one picked.
+    last_geo: Geo,
 }
 
 fn parse_hex(s: &str) -> Option<Color32> {
@@ -175,6 +179,7 @@ impl WhiteboardApp {
             confirm_delete: false,
             booted: false,
             load_failed: None,
+            last_geo: Geo::Rect,
         };
         app.apply_theme(&ctx);
         style(&ctx, app.accent);
@@ -425,91 +430,6 @@ impl WhiteboardApp {
 
     // ------------------------------------------------------------------- layout
 
-    fn top_bar(&mut self, ui: &mut egui::Ui, narrow: bool) {
-        let l = self.lang;
-        ui.horizontal_centered(|ui| {
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-            let accent = self.accent_now(ui);
-            ui.painter().rect_filled(r, 4.0, accent);
-            if !narrow {
-                ui.label(RichText::new(l.t("Whiteboard", "白板")).strong());
-                ui.separator();
-            }
-            self.board_menu(ui);
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                self.theme_button(ui);
-                self.lang_switch(ui);
-                ui.separator();
-                self.export_menu(ui);
-                ui.separator();
-                if !narrow {
-                    if ui
-                        .button("+")
-                        .on_hover_text(l.t("Zoom in (⌘ =)", "放大 (⌘ =)"))
-                        .clicked()
-                    {
-                        self.editor.zoom_by(1.25);
-                    }
-                    let pct = format!("{:.0}%", self.editor.camera.zoom * 100.0);
-                    if ui
-                        .button(pct)
-                        .on_hover_text(l.t("Fit drawing (⇧ 1)", "显示全部 (⇧ 1)"))
-                        .clicked()
-                    {
-                        self.editor.fit();
-                    }
-                    if ui
-                        .button("-")
-                        .on_hover_text(l.t("Zoom out (⌘ -)", "缩小 (⌘ -)"))
-                        .clicked()
-                    {
-                        self.editor.zoom_by(0.8);
-                    }
-                    ui.separator();
-                }
-                let redo = self.editor.history.can_redo();
-                if icon_button(ui, Icon::Redo, redo, false, self.accent_now(ui))
-                    .on_hover_text(l.t("Redo (⇧ ⌘ Z)", "重做 (⇧ ⌘ Z)"))
-                    .clicked()
-                {
-                    self.editor.redo();
-                }
-                let undo = self.editor.history.can_undo();
-                if icon_button(ui, Icon::Undo, undo, false, self.accent_now(ui))
-                    .on_hover_text(l.t("Undo (⌘ Z)", "撤销 (⌘ Z)"))
-                    .clicked()
-                {
-                    self.editor.undo();
-                }
-                if narrow {
-                    return;
-                }
-                ui.separator();
-                let (text, tone) = match self.save {
-                    SaveState::Idle => ("", Color::Grey),
-                    SaveState::Saved => (l.t("Saved", "已保存"), Color::Grey),
-                    SaveState::Saving => (l.t("Saving…", "保存中…"), Color::Grey),
-                    SaveState::Offline => (l.t("Offline, retrying", "离线，重试中"), Color::Orange),
-                    SaveState::Conflict => (l.t("Changed elsewhere", "已在别处修改"), Color::Red),
-                };
-                let theme = if ui.visuals().dark_mode {
-                    Theme::Dark
-                } else {
-                    Theme::Light
-                };
-                let [r, g, b] = tone.rgb(theme);
-                ui.label(
-                    RichText::new(text)
-                        .small()
-                        .color(Color32::from_rgb(r, g, b)),
-                );
-            });
-        });
-    }
-
     fn accent_now(&self, ui: &egui::Ui) -> Color32 {
         if ui.visuals().dark_mode {
             self.accent.1
@@ -608,70 +528,6 @@ impl WhiteboardApp {
         }
     }
 
-    fn export_menu(&mut self, ui: &mut egui::Ui) {
-        let l = self.lang;
-        ui.menu_button(l.t("Export", "导出"), |ui| {
-            let name = self
-                .current
-                .as_ref()
-                .map(|c| self.board_name(&c.name).to_owned())
-                .unwrap_or_default();
-            if ui.button(l.t("SVG, light", "SVG（浅色）")).clicked() {
-                platform::download(
-                    &format!("{name}.svg"),
-                    "image/svg+xml",
-                    &svg::export(&self.editor.doc, Theme::Light),
-                );
-                ui.close();
-            }
-            if ui.button(l.t("SVG, dark", "SVG（深色）")).clicked() {
-                platform::download(
-                    &format!("{name}.svg"),
-                    "image/svg+xml",
-                    &svg::export(&self.editor.doc, Theme::Dark),
-                );
-                ui.close();
-            }
-            if ui.button(l.t("Copy as SVG", "复制为 SVG")).clicked() {
-                let theme = if ui.visuals().dark_mode {
-                    Theme::Dark
-                } else {
-                    Theme::Light
-                };
-                ui.ctx().copy_text(svg::export(&self.editor.doc, theme));
-                ui.close();
-            }
-            ui.separator();
-            if ui
-                .button(l.t("Board file (.json)", "白板文件（.json）"))
-                .clicked()
-            {
-                let mut doc = self.editor.doc.clone();
-                doc.settle_arrows();
-                let json = serde_json::to_string_pretty(&doc).unwrap_or_default();
-                platform::download(
-                    &format!("{name}.whiteboard.json"),
-                    "application/json",
-                    &json,
-                );
-                ui.close();
-            }
-        });
-    }
-
-    fn lang_switch(&mut self, ui: &mut egui::Ui) {
-        // Right-to-left layout: EN is added first so it shows last.
-        let en = ui.selectable_label(self.lang == Lang::En, "EN");
-        ui.label(RichText::new("/").weak());
-        let zh = ui.selectable_label(self.lang == Lang::Zh, "中");
-        if en.clicked() {
-            self.set_lang(Lang::En);
-        }
-        if zh.clicked() {
-            self.set_lang(Lang::Zh);
-        }
-    }
-
     fn theme_button(&mut self, ui: &mut egui::Ui) {
         let l = self.lang;
         let (icon, tip) = match self.theme {
@@ -701,84 +557,33 @@ impl WhiteboardApp {
             .on_hover_text(tip)
             .clicked()
         {
-            self.theme = match self.theme {
+            let next = match self.theme {
                 ThemePref::System => ThemePref::Light,
                 ThemePref::Light => ThemePref::Dark,
                 ThemePref::Dark => ThemePref::System,
             };
-            let stored = match self.theme {
-                ThemePref::System => "system",
-                ThemePref::Light => "light",
-                ThemePref::Dark => "dark",
-            };
-            platform::storage_set("whiteboard.theme", stored);
-            self.apply_theme(ui.ctx());
+            self.set_theme(ui.ctx(), next);
         }
     }
 
-    fn tool_bar(&mut self, ui: &mut egui::Ui, vertical: bool) {
-        let l = self.lang;
-        let accent = self.accent_now(ui);
-        let tools: [(Tool, Icon, &str, &str, &str); 12] = [
-            (Tool::Select, Icon::Select, "Select", "选择", "V"),
-            (Tool::Hand, Icon::Hand, "Hand", "抓手", "H"),
-            (Tool::Pen, Icon::Pen, "Pen", "画笔", "P"),
-            (Tool::Eraser, Icon::Eraser, "Eraser", "橡皮", "E"),
-            (Tool::Arrow, Icon::Arrow, "Arrow", "箭头", "A"),
-            (Tool::Line, Icon::Line, "Line", "直线", "L"),
-            (Tool::Text, Icon::Text, "Text", "文字", "T"),
-            (Tool::Note, Icon::Note, "Sticky note", "便签", "N"),
-            (Tool::Geo(Geo::Rect), Icon::Rect, "Rectangle", "矩形", "R"),
-            (
-                Tool::Geo(Geo::Ellipse),
-                Icon::Ellipse,
-                "Ellipse",
-                "椭圆",
-                "O",
-            ),
-            (
-                Tool::Geo(Geo::Diamond),
-                Icon::Diamond,
-                "Diamond",
-                "菱形",
-                "D",
-            ),
-            (
-                Tool::Geo(Geo::Triangle),
-                Icon::Triangle,
-                "Triangle",
-                "三角形",
-                "G",
-            ),
-        ];
-        let mut add = |ui: &mut egui::Ui| {
-            for (tool, icon, en, zh, key) in tools {
-                let tip = format!("{}  {key}", l.t(en, zh));
-                if icon_button(ui, icon, true, self.editor.tool == tool, accent)
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    self.editor.set_tool(tool);
-                }
-            }
+    fn set_theme(&mut self, ctx: &egui::Context, pref: ThemePref) {
+        self.theme = pref;
+        let stored = match pref {
+            ThemePref::System => "system",
+            ThemePref::Light => "light",
+            ThemePref::Dark => "dark",
         };
-        if vertical {
-            ui.vertical_centered(|ui| {
-                ui.add_space(6.0);
-                add(ui);
-            });
-        } else {
-            egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal_centered(|ui| add(ui)));
-        }
+        platform::storage_set("whiteboard.theme", stored);
+        self.apply_theme(ctx);
     }
 
-    /// The floating panel for the selection's style (or the next shape's), top right.
+    /// The floating panel for the selection's style (or the next shape's), top right: colours
+    /// four to a row, opacity, fill, dash, size, as in the reference layout.
     fn style_panel(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
         let show = !self.editor.selection.is_empty() || self.editor.tool.creates();
         if !show {
             return;
         }
-        let l = self.lang;
         let theme = if ui.visuals().dark_mode {
             Theme::Dark
         } else {
@@ -786,120 +591,115 @@ impl WhiteboardApp {
         };
         let accent = self.accent_now(ui);
         let current = self.editor.shown_style();
-        let selected = !self.editor.selection.is_empty();
         let mut change = StyleChange::default();
-        let mut action = None;
-        let width = 196.0;
+        let mut opacity: Option<(u8, bool)> = None; // (value, while dragging)
+        let mut opacity_done = false;
+        const CELL: f32 = 36.0;
+        const PAD: f32 = 4.0;
+        let width = CELL * 4.0 + PAD * 2.0;
         egui::Area::new(egui::Id::unique("style-panel"))
-            .fixed_pos(Pos2::new(area.max.x - width - 12.0, area.min.y + 12.0))
+            .fixed_pos(Pos2::new(
+                area.max.x - width - chrome::EDGE,
+                area.min.y + chrome::EDGE + 48.0,
+            ))
             .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(width - 16.0);
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 6.0);
-                    egui::Grid::new("colors")
-                        .spacing(egui::vec2(4.0, 4.0))
-                        .show(ui, |ui| {
-                            for (i, c) in COLORS.iter().enumerate() {
-                                let [r, g, b] = c.rgb(theme);
-                                let (rect, res) =
-                                    ui.allocate_exact_size(egui::vec2(36.0, 26.0), Sense::click());
-                                if current.color == *c {
-                                    ui.painter().rect_stroke(
-                                        rect.shrink(1.0),
-                                        5.0,
-                                        Stroke::new(1.5, accent),
-                                        StrokeKind::Inside,
-                                    );
-                                } else if res.hovered() {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        5.0,
-                                        ui.visuals().widgets.hovered.weak_bg_fill,
-                                    );
+                egui::Frame::popup(ui.style())
+                    .inner_margin(egui::Margin::same(PAD as i8))
+                    .corner_radius(12.0)
+                    .show(ui, |ui| {
+                        ui.set_width(CELL * 4.0);
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        for row in COLORS.chunks(4) {
+                            ui.horizontal(|ui| {
+                                for c in row {
+                                    let (rect, res) = cell(ui, CELL, current.color == *c);
+                                    let [r, g, b] = c.rgb(theme);
+                                    let dot = Color32::from_rgb(r, g, b);
+                                    ui.painter().circle_filled(rect.center(), 9.0, dot);
+                                    if *c == Color::White
+                                        || (*c == Color::Black && theme == Theme::Dark)
+                                    {
+                                        ui.painter().circle_stroke(
+                                            rect.center(),
+                                            9.0,
+                                            Stroke::new(
+                                                1.0,
+                                                ui.visuals().weak_text_color().gamma_multiply(0.6),
+                                            ),
+                                        );
+                                    }
+                                    if res.clicked() {
+                                        change.color = Some(*c);
+                                    }
                                 }
-                                ui.painter().circle_filled(
-                                    rect.center(),
-                                    8.0,
-                                    Color32::from_rgb(r, g, b),
-                                );
-                                if res.clicked() {
-                                    change.color = Some(*c);
-                                }
-                                if i % 4 == 3 {
-                                    ui.end_row();
-                                }
+                            });
+                        }
+                        // Opacity: 10 % to 100 %, a step of 10 %.
+                        ui.add_space(6.0);
+                        let mut v = f32::from(current.opacity.clamp(10, 100)) / 100.0;
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.spacing_mut().slider_width = CELL * 4.0 - 16.0;
+                            ui.visuals_mut().selection.bg_fill = accent;
+                            let res = ui.add(
+                                egui::Slider::new(&mut v, 0.1..=1.0)
+                                    .step_by(0.1)
+                                    .show_value(false)
+                                    .trailing_fill(true),
+                            );
+                            let value = (v * 100.0).round() as u8;
+                            if res.changed() {
+                                opacity = Some((value, res.dragged()));
+                            }
+                            if res.drag_stopped() {
+                                opacity_done = true;
                             }
                         });
-                    ui.separator();
-                    segmented(
-                        ui,
-                        &FILLS,
-                        current.fill,
-                        accent,
-                        |ui, f, rect| fill_glyph(ui, *f, rect, theme),
-                        |f| change.fill = Some(f),
-                    );
-                    segmented(
-                        ui,
-                        &DASHES,
-                        current.dash,
-                        accent,
-                        |ui, d, rect| dash_glyph(ui, *d, rect),
-                        |d| change.dash = Some(d),
-                    );
-                    segmented(
-                        ui,
-                        &SIZES,
-                        current.size,
-                        accent,
-                        |ui, s, rect| size_glyph(ui, *s, rect),
-                        |s| change.size = Some(s),
-                    );
-                    if selected {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .small_button(l.t("Front", "置顶"))
-                                .on_hover_text("]")
-                                .clicked()
-                            {
-                                action = Some(0);
-                            }
-                            if ui
-                                .small_button(l.t("Back", "置底"))
-                                .on_hover_text("[")
-                                .clicked()
-                            {
-                                action = Some(1);
-                            }
-                            if ui
-                                .small_button(l.t("Duplicate", "复制"))
-                                .on_hover_text("⌘ D")
-                                .clicked()
-                            {
-                                action = Some(2);
-                            }
-                            if ui
-                                .small_button(l.t("Delete", "删除"))
-                                .on_hover_text("⌫")
-                                .clicked()
-                            {
-                                action = Some(3);
-                            }
-                        });
-                    }
-                });
+                        ui.add_space(6.0);
+                        rule(ui);
+                        row(
+                            ui,
+                            CELL,
+                            &FILLS,
+                            current.fill,
+                            |ui, f, rect| fill_glyph(ui, *f, rect, theme),
+                            |f| change.fill = Some(f),
+                        );
+                        row(
+                            ui,
+                            CELL,
+                            &DASHES,
+                            current.dash,
+                            |ui, d, rect| dash_glyph(ui, *d, rect),
+                            |d| change.dash = Some(d),
+                        );
+                        row(
+                            ui,
+                            CELL,
+                            &SIZES,
+                            current.size,
+                            |ui, s, rect| size_glyph(ui, *s, rect),
+                            |s| change.size = Some(s),
+                        );
+                    });
             });
         if change != StyleChange::default() {
             self.editor.restyle(change);
         }
-        match action {
-            Some(0) => self.editor.reorder(true),
-            Some(1) => self.editor.reorder(false),
-            Some(2) => self.editor.duplicate(),
-            Some(3) => self.editor.delete_selection(),
-            _ => {}
+        if let Some((value, dragging)) = opacity {
+            let change = StyleChange {
+                opacity: Some(value),
+                ..StyleChange::default()
+            };
+            if dragging {
+                self.editor.restyle_live(change);
+            } else {
+                self.editor.restyle(change);
+            }
+        }
+        if opacity_done {
+            self.editor.restyle_end();
         }
     }
 
@@ -987,26 +787,6 @@ impl eframe::App for WhiteboardApp {
         } else {
             Theme::Light
         };
-        let narrow = ctx.content_rect().width() < 640.0;
-        let bar = egui::Frame::new()
-            .fill(ui.visuals().panel_fill)
-            .inner_margin(egui::Margin::symmetric(6, 4));
-        egui::Panel::top("top-bar")
-            .exact_size(42.0)
-            .frame(bar)
-            .show(ui, |ui| self.top_bar(ui, narrow));
-        if narrow {
-            egui::Panel::bottom("tools")
-                .exact_size(52.0)
-                .frame(bar)
-                .show(ui, |ui| self.tool_bar(ui, false));
-        } else {
-            egui::Panel::left("tools")
-                .exact_size(52.0)
-                .resizable(false)
-                .frame(bar)
-                .show(ui, |ui| self.tool_bar(ui, true));
-        }
         let look = Look {
             theme,
             accent: self.accent_now(ui),
@@ -1017,7 +797,8 @@ impl eframe::App for WhiteboardApp {
         };
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let area = ui.max_rect();
-            self.editor.show(ui, &look);
+            let canvas = self.editor.show(ui, &look);
+            self.chrome(ui, area, &canvas);
             self.style_panel(ui, area);
             self.conflict_banner(ui, area);
         });
@@ -1047,6 +828,19 @@ fn style(ctx: &egui::Context, accent: (Color32, Color32)) {
     ] {
         ctx.style_mut_of(theme, |s| {
             s.visuals.panel_fill = panel;
+            // Floating panels: white on light paper, a lifted grey on dark.
+            s.visuals.window_fill = if theme == egui::Theme::Light {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(0x21, 0x21, 0x24)
+            };
+            s.visuals.window_corner_radius = 12.into();
+            s.visuals.popup_shadow = egui::epaint::Shadow {
+                offset: [0, 2],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_black_alpha(if theme == egui::Theme::Light { 28 } else { 90 }),
+            };
             s.visuals.window_stroke = Stroke::new(1.0, rule);
             s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, rule);
             s.visuals.selection.bg_fill = accent.gamma_multiply(0.22);
@@ -1066,25 +860,46 @@ fn style(ctx: &egui::Context, accent: (Color32, Color32)) {
     }
 }
 
-fn segmented<T: Copy + PartialEq>(
+/// The grey of a picked cell in the style panel and its hover.
+fn cell_bg(ui: &egui::Ui, picked: bool) -> Color32 {
+    match (ui.visuals().dark_mode, picked) {
+        (false, true) => Color32::from_gray(232),
+        (false, false) => Color32::from_gray(243),
+        (true, true) => Color32::from_gray(62),
+        (true, false) => Color32::from_gray(48),
+    }
+}
+
+/// One square cell of the style panel.
+fn cell(ui: &mut egui::Ui, size: f32, picked: bool) -> (egui::Rect, egui::Response) {
+    let (rect, res) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+    let inner = rect.shrink(2.0);
+    if picked {
+        ui.painter().rect_filled(inner, 8.0, cell_bg(ui, true));
+    } else if res.hovered() {
+        ui.painter().rect_filled(inner, 8.0, cell_bg(ui, false));
+    }
+    (rect, res)
+}
+
+/// A row of options spread over the panel's width.
+fn row<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
+    size: f32,
     options: &[T],
     current: T,
-    accent: Color32,
     glyph: impl Fn(&egui::Ui, &T, egui::Rect),
     mut pick: impl FnMut(T),
 ) {
+    let w = size * 4.0 / options.len() as f32;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let w = (ui.available_width() - 2.0 * (options.len() as f32 - 1.0)) / options.len() as f32;
         for o in options {
-            let (rect, res) = ui.allocate_exact_size(egui::vec2(w, 26.0), Sense::click());
+            let (rect, res) = ui.allocate_exact_size(egui::vec2(w, size), Sense::click());
+            let inner = rect.shrink(2.0);
             if *o == current {
-                ui.painter()
-                    .rect_filled(rect, 5.0, accent.gamma_multiply(0.18));
+                ui.painter().rect_filled(inner, 8.0, cell_bg(ui, true));
             } else if res.hovered() {
-                ui.painter()
-                    .rect_filled(rect, 5.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                ui.painter().rect_filled(inner, 8.0, cell_bg(ui, false));
             }
             glyph(ui, o, rect);
             if res.clicked() {
@@ -1094,35 +909,80 @@ fn segmented<T: Copy + PartialEq>(
     });
 }
 
+/// A hairline across the panel between groups.
+fn rule(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 9.0), Sense::hover());
+    let y = rect.center().y;
+    ui.painter().hline(
+        rect.x_range().expand(4.0),
+        y,
+        Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+    );
+}
+
 fn ink(ui: &egui::Ui) -> Color32 {
     ui.visuals().text_color()
 }
 
 fn fill_glyph(ui: &egui::Ui, f: Fill, rect: egui::Rect, theme: Theme) {
-    let r = egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 12.0));
-    let [cr, cg, cb] = Color::Ink.rgb(theme);
-    let fill = f.alpha().map_or(Color32::TRANSPARENT, |a| {
-        Color32::from_rgba_unmultiplied(cr, cg, cb, (a * 255.0) as u8)
-    });
-    ui.painter()
-        .rect(r, 2.0, fill, Stroke::new(1.3, ink(ui)), StrokeKind::Middle);
+    let c = rect.center();
+    let r = 8.0;
+    let p = ui.painter();
+    let line = Stroke::new(1.6, ink(ui));
+    let [pr, pg, pb] = theme.paper();
+    match f {
+        Fill::None => {}
+        Fill::Semi => {
+            p.circle_filled(c, r, Color32::from_rgb(pr, pg, pb));
+        }
+        Fill::Solid => {
+            let grey = if theme == Theme::Light { 196 } else { 110 };
+            p.circle_filled(c, r, Color32::from_gray(grey));
+        }
+        Fill::Pattern => {
+            let s = std::f32::consts::FRAC_1_SQRT_2;
+            let along = egui::vec2(s, -s);
+            let normal = egui::vec2(s, s);
+            for o in [-4.5_f32, 0.0, 4.5] {
+                let half = (r * r - o * o).max(0.0).sqrt();
+                let m = c + normal * o;
+                p.line_segment(
+                    [m - along * half, m + along * half],
+                    Stroke::new(1.3, ink(ui)),
+                );
+            }
+        }
+        Fill::Fill => {
+            p.circle_filled(c, r, ink(ui));
+        }
+    }
+    p.circle_stroke(c, r, line);
 }
 
 fn dash_glyph(ui: &egui::Ui, d: Dash, rect: egui::Rect) {
-    let a = rect.left_center() + egui::vec2(10.0, 0.0);
-    let b = rect.right_center() - egui::vec2(10.0, 0.0);
-    let stroke = Stroke::new(1.6, ink(ui));
+    let a = rect.left_center() + egui::vec2(9.0, 0.0);
+    let b = rect.right_center() - egui::vec2(9.0, 0.0);
+    let stroke = Stroke::new(2.0, ink(ui));
+    let p = ui.painter();
     match d {
+        Dash::Draw => {
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    let x = a.x + (b.x - a.x) * t;
+                    Pos2::new(x, a.y - 3.0 * (t * std::f32::consts::TAU).sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, Stroke::new(2.2, ink(ui))));
+        }
         Dash::Solid => {
-            ui.painter().line_segment([a, b], stroke);
+            p.line_segment([a, b], stroke);
         }
         Dash::Dashed => {
-            ui.painter()
-                .extend(egui::Shape::dashed_line(&[a, b], stroke, 5.0, 3.0));
+            p.extend(egui::Shape::dashed_line(&[a, b], stroke, 5.0, 3.5));
         }
         Dash::Dotted => {
-            ui.painter()
-                .extend(egui::Shape::dotted_line(&[a, b], ink(ui), 4.0, 1.0));
+            p.extend(egui::Shape::dotted_line(&[a, b], ink(ui), 3.6, 1.1));
         }
     }
 }
@@ -1134,13 +994,16 @@ fn size_glyph(ui: &egui::Ui, s: Size, rect: egui::Rect) {
         Size::L => "L",
         Size::Xl => "XL",
     };
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        egui::FontId::proportional(12.0),
-        ink(ui),
-    );
+    // Bold by overprinting: the UI font has no bold face.
+    for dx in [0.0, 0.6] {
+        ui.painter().text(
+            rect.center() + egui::vec2(dx, 0.0),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(14.0),
+            ink(ui),
+        );
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1153,10 +1016,12 @@ enum Icon {
     Line,
     Text,
     Note,
-    Rect,
-    Ellipse,
-    Diamond,
-    Triangle,
+    Shape(Geo),
+    Menu,
+    Trash,
+    Duplicate,
+    More,
+    ChevronUp,
     Undo,
     Redo,
     Sun,
@@ -1230,17 +1095,18 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: egui::Rect, s: Stroke) {
             ]);
         }
         Icon::Pen => {
-            line(
-                (0..=20)
-                    .map(|i| {
-                        let t = i as f32 / 20.0;
-                        at(
-                            0.05 + 0.9 * t,
-                            0.5 + 0.3 * (t * std::f32::consts::TAU * 1.2).sin(),
-                        )
-                    })
-                    .collect(),
-            );
+            // A pencil, tip at the bottom left.
+            p.add(egui::Shape::closed_line(
+                vec![
+                    at(0.08, 0.92),
+                    at(0.14, 0.66),
+                    at(0.7, 0.1),
+                    at(0.9, 0.3),
+                    at(0.34, 0.86),
+                ],
+                s,
+            ));
+            line(vec![at(0.6, 0.2), at(0.8, 0.4)]);
         }
         Icon::Eraser => {
             let pts = vec![
@@ -1279,32 +1145,90 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: egui::Rect, s: Stroke) {
             p.add(egui::Shape::closed_line(pts, s));
             line(vec![at(0.95, 0.62), at(0.62, 0.62), at(0.62, 0.95)]);
         }
-        Icon::Rect => {
+        Icon::Shape(g) => {
+            let box_ = board_core::Rect::from_points(
+                board_core::Vec2::new(r.min.x, r.min.y + r.height() * 0.12),
+                board_core::Vec2::new(r.max.x, r.max.y - r.height() * 0.12),
+            );
+            let square = matches!(
+                g,
+                Geo::Rect
+                    | Geo::Ellipse
+                    | Geo::Pentagon
+                    | Geo::Hexagon
+                    | Geo::Octagon
+                    | Geo::Star
+                    | Geo::Cloud
+                    | Geo::Heart
+                    | Geo::XBox
+                    | Geo::CheckBox
+                    | Geo::Triangle
+                    | Geo::Diamond
+                    | Geo::ArrowLeft
+                    | Geo::ArrowRight
+                    | Geo::ArrowUp
+                    | Geo::ArrowDown
+            );
+            let box_ = if square {
+                board_core::Rect::from_points(
+                    board_core::Vec2::new(r.min.x + 1.0, r.min.y + 1.0),
+                    board_core::Vec2::new(r.max.x - 1.0, r.max.y - 1.0),
+                )
+            } else {
+                box_
+            };
+            let to = |v: &board_core::Vec2| Pos2::new(v.x, v.y);
+            let pts: Vec<Pos2> = board_core::outline::geo_outline(g, &box_)
+                .iter()
+                .map(to)
+                .collect();
+            p.add(egui::Shape::closed_line(pts, s));
+            for mark in board_core::outline::geo_marks(g, &box_) {
+                line(mark.iter().map(to).collect());
+            }
+        }
+        Icon::Menu => {
+            for y in [0.2, 0.5, 0.8] {
+                p.circle_filled(at(0.5, y), 1.6, s.color);
+            }
+        }
+        Icon::More => {
+            for y in [0.22, 0.5, 0.78] {
+                p.circle_filled(at(0.5, y), 1.4, s.color);
+            }
+        }
+        Icon::Trash => {
+            line(vec![at(0.1, 0.22), at(0.9, 0.22)]);
+            line(vec![
+                at(0.38, 0.22),
+                at(0.38, 0.08),
+                at(0.62, 0.08),
+                at(0.62, 0.22),
+            ]);
+            p.add(egui::Shape::closed_line(
+                vec![at(0.2, 0.22), at(0.26, 0.95), at(0.74, 0.95), at(0.8, 0.22)],
+                s,
+            ));
+            line(vec![at(0.42, 0.4), at(0.42, 0.78)]);
+            line(vec![at(0.58, 0.4), at(0.58, 0.78)]);
+        }
+        Icon::Duplicate => {
             p.rect_stroke(
-                egui::Rect::from_min_max(at(0.05, 0.15), at(0.95, 0.85)),
-                2.5,
+                egui::Rect::from_min_max(at(0.32, 0.32), at(0.95, 0.95)),
+                2.0,
                 s,
                 StrokeKind::Middle,
             );
+            line(vec![
+                at(0.68, 0.18),
+                at(0.68, 0.05),
+                at(0.05, 0.05),
+                at(0.05, 0.68),
+                at(0.18, 0.68),
+            ]);
         }
-        Icon::Ellipse => {
-            p.add(egui::Shape::ellipse_stroke(
-                r.center(),
-                egui::vec2(r.width() * 0.47, r.height() * 0.37),
-                s,
-            ));
-        }
-        Icon::Diamond => {
-            p.add(egui::Shape::closed_line(
-                vec![at(0.5, 0.02), at(0.98, 0.5), at(0.5, 0.98), at(0.02, 0.5)],
-                s,
-            ));
-        }
-        Icon::Triangle => {
-            p.add(egui::Shape::closed_line(
-                vec![at(0.5, 0.05), at(0.97, 0.92), at(0.03, 0.92)],
-                s,
-            ));
+        Icon::ChevronUp => {
+            line(vec![at(0.2, 0.65), at(0.5, 0.35), at(0.8, 0.65)]);
         }
         Icon::Undo | Icon::Redo => {
             let flip = matches!(icon, Icon::Redo);

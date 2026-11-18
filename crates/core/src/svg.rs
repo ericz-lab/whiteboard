@@ -3,9 +3,9 @@
 
 use std::fmt::Write as _;
 
-use crate::geom::{Rect, Vec2};
+use crate::geom::{Rect, Vec2, hatch, seed, wobble};
 use crate::model::{Document, Geo, Kind, Shape};
-use crate::style::{Color, Theme};
+use crate::style::{Color, Theme, hex};
 
 /// Line height as a multiple of the font size; the editor lays text out with the same value.
 pub const LINE_HEIGHT: f32 = 1.3;
@@ -42,7 +42,14 @@ pub fn export(doc: &Document, theme: Theme) -> String {
         num(area.height()),
     );
     for shape in &doc.shapes {
-        shape_svg(&mut out, doc, shape, theme);
+        let opacity = shape.style.alpha();
+        if opacity < 1.0 {
+            let _ = write!(out, r#"<g opacity="{}">"#, num(opacity));
+            shape_svg(&mut out, doc, shape, theme);
+            out.push_str("</g>");
+        } else {
+            shape_svg(&mut out, doc, shape, theme);
+        }
     }
     out.push_str("</svg>");
     out
@@ -52,12 +59,25 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
     let color = s.style.color.hex(theme);
     let width = s.style.size.stroke_width();
     let stroke = stroke_attrs(&color, width, &s.style.dash.pattern(width));
-    let fill = match s.style.fill.alpha() {
-        Some(a) => format!(r#"fill="{color}" fill-opacity="{}""#, num(a)),
+    let fill = match s.style.fill.rgb(s.style.color, theme) {
+        Some(rgb) => format!(r#"fill="{}""#, hex(rgb)),
         None => r#"fill="none""#.to_owned(),
+    };
+    let wobble_amp = s.style.dash.wobble(width);
+    let hand = |pts: &[Vec2], closed: bool| -> Option<String> {
+        wobble_amp.map(|amp| smooth_path(&wobble(pts, closed, seed(&s.id), amp)))
     };
     match &s.kind {
         Kind::Geo { geo, rect, label } => {
+            let poly = s.outline().unwrap_or_default();
+            let hatching = s.style.fill.hatch_spacing().map(|gap| hatch(&poly, gap));
+            let split = wobble_amp.is_some() || hatching.is_some();
+            // Painted in up to three layers: the fill, the hatching, the outline.
+            let (fill, stroke) = if split {
+                (fill.clone(), r#"stroke="none""#.to_owned())
+            } else {
+                (fill.clone(), stroke.clone())
+            };
             match geo {
                 Geo::Ellipse => {
                     let c = rect.center();
@@ -80,7 +100,7 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
                         num(rect.height())
                     );
                 }
-                Geo::Diamond | Geo::Triangle => {
+                _ => {
                     let poly = s.outline().unwrap_or_default();
                     let _ = write!(
                         out,
@@ -88,6 +108,45 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
                         points(&poly)
                     );
                 }
+            }
+            if let Some(lines) = hatching {
+                let ink = hex(crate::style::mix(
+                    theme.paper(),
+                    s.style.color.rgb(theme),
+                    0.75,
+                ));
+                let mut d = String::new();
+                for (a, b) in lines {
+                    let _ = write!(d, "M{} {}L{} {}", num(a.x), num(a.y), num(b.x), num(b.y));
+                }
+                let _ = write!(
+                    out,
+                    r#"<path d="{d}" fill="none" stroke="{ink}" stroke-width="{}" stroke-linecap="round"/>"#,
+                    num((width * 0.5).clamp(1.0, 2.0))
+                );
+            }
+            if split {
+                let outline = stroke_attrs(&color, width, &s.style.dash.pattern(width));
+                match hand(&poly, true) {
+                    Some(d) => {
+                        let _ = write!(out, r#"<path d="{d}" fill="none" {outline}/>"#);
+                    }
+                    None => {
+                        let _ = write!(
+                            out,
+                            r#"<polygon points="{}" fill="none" {outline}/>"#,
+                            points(&poly)
+                        );
+                    }
+                }
+            }
+            for mark in crate::outline::geo_marks(*geo, rect) {
+                let attrs = stroke_attrs(&color, width, &s.style.dash.pattern(width));
+                let d = match hand(&mark, false) {
+                    Some(d) => d,
+                    None => line_path(&mark),
+                };
+                let _ = write!(out, r#"<path d="{d}" fill="none" {attrs}/>"#);
             }
             if !label.is_empty() {
                 let font = s.style.size.font_px();
@@ -115,7 +174,7 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
             );
             if !text.is_empty() {
                 let font = s.style.size.font_px();
-                let ink = Color::Ink.hex(theme);
+                let ink = Color::Black.hex(theme);
                 let lines = wrap(text, rect.width() - 2.0 * NOTE_PADDING, font);
                 let at = rect.min + Vec2::new(NOTE_PADDING, NOTE_PADDING);
                 text_block(out, &lines, at, font, &ink, Anchor::TopLeft, None);
@@ -126,13 +185,18 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
             let lines: Vec<String> = text.lines().map(str::to_owned).collect();
             text_block(out, &lines, rect.min, font, &color, Anchor::TopLeft, None);
         }
-        Kind::Line { points: pts } => {
-            let _ = write!(
-                out,
-                r#"<polyline points="{}" fill="none" {stroke}/>"#,
-                points(pts)
-            );
-        }
+        Kind::Line { points: pts } => match hand(pts, false) {
+            Some(d) => {
+                let _ = write!(out, r#"<path d="{d}" fill="none" {stroke}/>"#);
+            }
+            None => {
+                let _ = write!(
+                    out,
+                    r#"<polyline points="{}" fill="none" {stroke}/>"#,
+                    points(pts)
+                );
+            }
+        },
         Kind::Pen { points: pts } => {
             let _ = write!(
                 out,
@@ -142,14 +206,21 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
         }
         Kind::Arrow { label, .. } => {
             let (a, b) = doc.arrow_points(s).unwrap_or_default();
-            let _ = write!(
-                out,
-                r#"<line x1="{}" y1="{}" x2="{}" y2="{}" {stroke}/>"#,
-                num(a.x),
-                num(a.y),
-                num(b.x),
-                num(b.y)
-            );
+            match hand(&[a, b], false) {
+                Some(d) => {
+                    let _ = write!(out, r#"<path d="{d}" fill="none" {stroke}/>"#);
+                }
+                None => {
+                    let _ = write!(
+                        out,
+                        r#"<line x1="{}" y1="{}" x2="{}" y2="{}" {stroke}/>"#,
+                        num(a.x),
+                        num(a.y),
+                        num(b.x),
+                        num(b.y)
+                    );
+                }
+            }
             if let Some((l, r)) = arrow_head(a, b, width) {
                 let solid = stroke_attrs(&color, width, &[]);
                 let _ = write!(
@@ -314,6 +385,21 @@ fn glyph_width(ch: char) -> f32 {
 }
 
 /// A freehand stroke as quadratic curves through the midpoints of its points.
+/// Straight segments through `pts`.
+fn line_path(pts: &[Vec2]) -> String {
+    let mut d = String::new();
+    for (i, p) in pts.iter().enumerate() {
+        let _ = write!(
+            d,
+            "{}{} {}",
+            if i == 0 { 'M' } else { 'L' },
+            num(p.x),
+            num(p.y)
+        );
+    }
+    d
+}
+
 pub fn smooth_path(pts: &[Vec2]) -> String {
     let mut d = String::new();
     match pts {

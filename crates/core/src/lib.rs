@@ -7,6 +7,7 @@
 
 pub mod geom;
 pub mod model;
+pub mod outline;
 pub mod style;
 pub mod svg;
 

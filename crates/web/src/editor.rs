@@ -5,6 +5,7 @@
 //! drag is one undo step.
 
 use board_core::arrange::Align;
+use board_core::model::Crop;
 use board_core::render::{self, Prim};
 use board_core::svg::{LABEL_PADDING, LINE_HEIGHT, NOTE_PADDING};
 use board_core::transform::ROTATE_STEP;
@@ -165,10 +166,12 @@ enum Drag {
         before: Document,
         start: Vec2,
     },
+    /// `from` is the handle frame in its own frame, turned by `rot` (0 for upright bounds).
     Resize {
         before: Document,
         handle: Handle,
         from: Rect,
+        rot: f32,
     },
     Marquee {
         start: Vec2,
@@ -198,6 +201,24 @@ enum Drag {
         start: f32,
     },
     Laser,
+    /// Trimming a picture by a handle: `from` and `full` in the picture's own frame.
+    Crop {
+        base: Document,
+        id: String,
+        handle: Handle,
+        from: Rect,
+        full: Rect,
+        rot: f32,
+    },
+    /// Moving a picture under its trim.
+    CropPan {
+        base: Document,
+        id: String,
+        start: Vec2,
+        rect: Rect,
+        full: Rect,
+        rot: f32,
+    },
 }
 
 /// A loaded picture, or where its loading stands.
@@ -246,6 +267,9 @@ pub struct Editor {
     /// Pictures by asset id; the app loads what `missing` asks for.
     pub assets: std::collections::HashMap<String, Asset>,
     pub missing: std::cell::RefCell<Vec<String>>,
+    /// The picture being cropped, and the document before cropping began.
+    cropping: Option<String>,
+    crop_before: Option<Document>,
 }
 
 impl Editor {
@@ -273,6 +297,8 @@ impl Editor {
             now: 0.0,
             assets: std::collections::HashMap::new(),
             missing: std::cell::RefCell::new(Vec::new()),
+            cropping: None,
+            crop_before: None,
         }
     }
 
@@ -379,6 +405,7 @@ impl Editor {
             Kind::Image {
                 rect: Rect::from_min_size(c - size / 2.0, size),
                 asset,
+                crop: None,
             },
         );
         self.doc.reparent(std::slice::from_ref(&id));
@@ -815,6 +842,12 @@ impl Editor {
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             self.delete_selection();
         }
+        if self.cropping.is_some()
+            && (pressed(Modifiers::NONE, Key::Enter) || pressed(Modifiers::NONE, Key::Escape))
+        {
+            self.end_crop();
+            return;
+        }
         if pressed(Modifiers::NONE, Key::Enter)
             && let [id] = self.selection.as_slice()
             && self.doc.get(id).and_then(Shape::text).is_some()
@@ -990,11 +1023,40 @@ impl Editor {
         }
     }
 
+    /// The box the handles sit on, in its own frame, and its turn about its centre: a single
+    /// turned shape (or the picture being cropped) keeps its own frame; anything else gets the
+    /// upright bounds.
+    fn handle_frame(&self) -> Option<(Rect, f32)> {
+        if let Some(id) = &self.cropping {
+            let s = self.doc.get(id)?;
+            return Some((s.rect()?, s.rotation));
+        }
+        if let [id] = self.selection.as_slice()
+            && let Some(s) = self.doc.get(id)
+            && s.rotation != 0.0
+            && !matches!(s.kind, Kind::Text { .. })
+            && let Some(r) = s.rect()
+        {
+            return Some((r, s.rotation));
+        }
+        self.handle_box().map(|b| (b, 0.0))
+    }
+
+    /// A point of the handle frame, on the page.
+    fn frame_point(rect: &Rect, rot: f32, p: Vec2) -> Vec2 {
+        let c = rect.center();
+        c + (p - c).rotated(rot)
+    }
+
     /// The rotate handle: a dot above the middle of the selection's top edge.
     fn rotate_handle(&self) -> Option<Pos2> {
-        let b = self.handle_box()?;
-        let top = self.to_screen(Vec2::new(b.center().x, b.min.y));
-        Some(top - egui::vec2(0.0, ROTATE_PX))
+        if self.cropping.is_some() {
+            return None;
+        }
+        let (r, rot) = self.handle_frame()?;
+        let top = self.to_screen(Self::frame_point(&r, rot, Vec2::new(r.center().x, r.min.y)));
+        let up = Vec2::new(0.0, -1.0).rotated(rot);
+        Some(top + egui::vec2(up.x, up.y) * ROTATE_PX)
     }
 
     fn rotate_under(&self, p: Pos2) -> bool {
@@ -1002,12 +1064,56 @@ impl Editor {
             .is_some_and(|h| h.distance(p) <= HANDLE_PX)
     }
 
-    fn handle_under(&self, p: Pos2) -> Option<(Handle, Rect)> {
-        let b = self.handle_box()?;
+    fn handle_under(&self, p: Pos2) -> Option<(Handle, Rect, f32)> {
+        let (b, rot) = self.handle_frame()?;
         Handle::ALL
             .into_iter()
-            .find(|h| self.to_screen(h.at(&b)).distance(p) <= HANDLE_PX)
-            .map(|h| (h, b))
+            .find(|h| {
+                self.to_screen(Self::frame_point(&b, rot, h.at(&b)))
+                    .distance(p)
+                    <= HANDLE_PX
+            })
+            .map(|h| (h, b, rot))
+    }
+
+    /// Starts cropping a picture: its handles then trim it and a drag inside moves the picture
+    /// under the trim.
+    pub fn start_crop(&mut self, id: String) {
+        self.finish_text();
+        self.end_crop();
+        if matches!(self.doc.get(&id).map(|s| &s.kind), Some(Kind::Image { .. })) {
+            self.crop_before = Some(self.doc.clone());
+            self.selection = vec![id.clone()];
+            self.cropping = Some(id);
+        }
+    }
+
+    /// The one selected picture, if that is the selection.
+    pub fn single_image(&self) -> Option<String> {
+        match self.selection.as_slice() {
+            [id] if matches!(self.doc.get(id).map(|s| &s.kind), Some(Kind::Image { .. })) => {
+                Some(id.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn end_crop(&mut self) {
+        self.cropping = None;
+        if let Some(before) = self.crop_before.take() {
+            self.commit(before);
+        }
+    }
+
+    /// The picture being cropped: its id, shown box, whole box (both in its own frame), turn.
+    fn crop_state(&self) -> Option<(String, Rect, Rect, f32)> {
+        let id = self.cropping.as_ref()?;
+        let s = self.doc.get(id)?;
+        let Kind::Image { rect, crop, .. } = &s.kind else {
+            return None;
+        };
+        let full = crop.unwrap_or(Crop::FULL).full_rect(rect);
+        Some((id.clone(), *rect, full, s.rotation))
     }
 
     fn arrow_end_under(&self, p: Pos2) -> Option<(String, Which)> {
@@ -1096,7 +1202,7 @@ impl Editor {
             if self.tool == Tool::Select {
                 if self.rotate_under(p) {
                     ui.ctx().set_cursor_icon(CursorIcon::Alias);
-                } else if let Some((h, _)) = self.handle_under(p) {
+                } else if let Some((h, _, _)) = self.handle_under(p) {
                     ui.ctx().set_cursor_icon(h.cursor());
                 } else if self.arrow_end_under(p).is_some() {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -1114,6 +1220,12 @@ impl Editor {
             if let Some(p) = response.interact_pointer_pos() {
                 let w = self.to_world(p);
                 let before = self.doc.clone();
+                if let Some(id) = self.pick(w).filter(|id| {
+                    matches!(self.doc.get(id).map(|s| &s.kind), Some(Kind::Image { .. }))
+                }) {
+                    self.start_crop(id);
+                    return;
+                }
                 match self
                     .pick(w)
                     .filter(|id| self.doc.get(id).and_then(Shape::text).is_some())
@@ -1130,6 +1242,9 @@ impl Editor {
 
         if response.clicked() {
             if let Some(p) = response.interact_pointer_pos() {
+                if self.cropping.is_some() && self.pick(self.to_world(p)) != self.cropping {
+                    self.end_crop();
+                }
                 self.finish_text();
                 self.click(ui, self.to_world(p), shift);
             }
@@ -1281,13 +1396,40 @@ impl Editor {
 
     fn drag_start(&mut self, p: Pos2, shift: bool, alt: bool) {
         let w = self.to_world(p);
+        if self.tool == Tool::Select
+            && let Some((id, rect, full, rot)) = self.crop_state()
+        {
+            if let Some((handle, from, _)) = self.handle_under(p) {
+                self.drag = Drag::Crop {
+                    base: self.doc.clone(),
+                    id,
+                    handle,
+                    from,
+                    full,
+                    rot,
+                };
+                return;
+            }
+            if self.pick(w).as_ref() == Some(&id) {
+                self.drag = Drag::CropPan {
+                    base: self.doc.clone(),
+                    id,
+                    start: w,
+                    rect,
+                    full,
+                    rot,
+                };
+                return;
+            }
+            self.end_crop();
+        }
         let before = self.doc.clone();
         self.drag = match self.tool {
             Tool::Select => {
                 if let Some((id, which)) = self.arrow_end_under(p) {
                     Drag::ArrowEnd { before, id, which }
                 } else if self.rotate_under(p)
-                    && let Some(b) = self.handle_box()
+                    && let Some((b, _)) = self.handle_frame()
                 {
                     let center = b.center();
                     let d = w - center;
@@ -1296,11 +1438,12 @@ impl Editor {
                         center,
                         start: d.y.atan2(d.x),
                     }
-                } else if let Some((handle, from)) = self.handle_under(p) {
+                } else if let Some((handle, from, rot)) = self.handle_under(p) {
                     Drag::Resize {
                         before,
                         handle,
                         from,
+                        rot,
                     }
                 } else if let Some(id) = self.pick(w) {
                     if !self.selection.contains(&id) {
@@ -1434,7 +1577,54 @@ impl Editor {
         let zoom = self.camera.zoom;
         let selection = self.selection.clone();
         let snapping = self.snap_mode != cmd;
+        // Pictures keep their proportions.
+        let keep_aspect = shift
+            || matches!(selection.as_slice(), [one]
+                if matches!(self.doc.get(one).map(|s| &s.kind), Some(Kind::Image { .. })));
         match &mut self.drag {
+            Drag::Crop {
+                base,
+                id,
+                handle,
+                from,
+                full,
+                rot,
+            } => {
+                let c = from.center();
+                let local = c + (w - c).rotated(-*rot);
+                let to = handle.drag(from, local);
+                let min = Vec2::new(to.min.x.max(full.min.x), to.min.y.max(full.min.y));
+                let max = Vec2::new(to.max.x.min(full.max.x), to.max.y.min(full.max.y));
+                let to = Rect::from_points(
+                    min,
+                    Vec2::new(max.x.max(min.x + 8.0), max.y.max(min.y + 8.0)),
+                );
+                let crop = Crop::of(&to, full);
+                let nc = c + (to.center() - c).rotated(*rot);
+                let mut d = base.clone();
+                d.set_box(
+                    id,
+                    Rect::from_min_size(nc - to.size() / 2.0, to.size()),
+                    Some(crop),
+                );
+                self.doc = d;
+            }
+            Drag::CropPan {
+                base,
+                id,
+                start,
+                rect,
+                full,
+                rot,
+            } => {
+                let mut dl = (w - *start).rotated(-*rot);
+                dl.x = dl.x.clamp(rect.max.x - full.max.x, rect.min.x - full.min.x);
+                dl.y = dl.y.clamp(rect.max.y - full.max.y, rect.min.y - full.min.y);
+                let crop = Crop::of(rect, &full.translate(dl));
+                let mut d = base.clone();
+                d.set_box(id, *rect, Some(crop));
+                self.doc = d;
+            }
             Drag::Move { base, start, .. } => {
                 let mut delta = w - *start;
                 if shift {
@@ -1484,9 +1674,12 @@ impl Editor {
                 before,
                 handle,
                 from,
+                rot,
             } => {
-                let mut to = handle.drag(from, w);
-                if shift && from.width() > 0.0 && from.height() > 0.0 {
+                let c = from.center();
+                let local = c + (w - c).rotated(-*rot);
+                let mut to = handle.drag(from, local);
+                if keep_aspect && from.width() > 0.0 && from.height() > 0.0 {
                     // Keep the aspect ratio: scale both sides by the larger change.
                     let k = (to.width() / from.width()).max(to.height() / from.height());
                     let anchor = handle_opposite(*handle).at(from);
@@ -1501,7 +1694,19 @@ impl Editor {
                     );
                 }
                 let mut d = before.clone();
-                d.resize(&selection, *from, to);
+                if *rot != 0.0
+                    && let [id] = selection.as_slice()
+                {
+                    // A turned shape resizes in its own frame; its centre moves on the page.
+                    let nc = c + (to.center() - c).rotated(*rot);
+                    d.set_box(
+                        id,
+                        Rect::from_min_size(nc - to.size() / 2.0, to.size()),
+                        None,
+                    );
+                } else {
+                    d.resize(&selection, *from, to);
+                }
                 self.doc = d;
             }
             Drag::Marquee { start, now, base } => {
@@ -1594,7 +1799,7 @@ impl Editor {
                 self.commit(before);
             }
             Drag::Resize { before, .. } | Drag::Rotate { before, .. } => self.commit(before),
-            Drag::Laser => {}
+            Drag::Laser | Drag::Crop { .. } | Drag::CropPan { .. } => {}
             Drag::Create { before, id, .. } => {
                 let tiny = self.doc.get(&id).is_some_and(|s| {
                     let b = self.doc.bounds(s);
@@ -1741,11 +1946,87 @@ impl Editor {
                 ));
             }
         }
-        if let Some(b) = self.handle_box() {
-            let r = self.screen_rect(&b).expand(3.0);
-            painter.rect_stroke(r, 0.0, Stroke::new(1.5, accent), StrokeKind::Middle);
+        // While cropping, the rest of the picture shows faintly round the trim.
+        if let Some((id, rect, full, rot)) = self.crop_state()
+            && let Some(Asset::Ready(tex)) = self.doc.get(&id).and_then(|s| match &s.kind {
+                Kind::Image { asset, .. } => self.assets.get(asset),
+                _ => None,
+            })
+        {
+            let c = rect.center();
+            let corner = |p: Vec2| self.to_screen(c + (p - c).rotated(rot));
+            let mut mesh = egui::Mesh::with_texture(tex.id());
+            let tint = Color32::WHITE.gamma_multiply(0.35);
+            let flip = self
+                .doc
+                .get(&id)
+                .map_or((false, false), |s| (s.flip_x, s.flip_y));
+            let (u0, u1) = if flip.0 { (1.0, 0.0) } else { (0.0, 1.0) };
+            let (v0, v1) = if flip.1 { (1.0, 0.0) } else { (0.0, 1.0) };
+            for (p, uv) in [
+                (full.min, egui::pos2(u0, v0)),
+                (Vec2::new(full.max.x, full.min.y), egui::pos2(u1, v0)),
+                (full.max, egui::pos2(u1, v1)),
+                (Vec2::new(full.min.x, full.max.y), egui::pos2(u0, v1)),
+            ] {
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: corner(p),
+                    uv,
+                    color: tint,
+                });
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.add(mesh);
+            let outline: Vec<Pos2> = [
+                full.min,
+                Vec2::new(full.max.x, full.min.y),
+                full.max,
+                Vec2::new(full.min.x, full.max.y),
+            ]
+            .into_iter()
+            .map(corner)
+            .collect();
+            painter.add(egui::Shape::dashed_line(
+                &[outline.clone(), vec![outline[0]]].concat(),
+                Stroke::new(1.0, accent),
+                4.0,
+                3.0,
+            ));
+            // The trimmed picture again on top of its faint whole.
+            if let Some(s) = self.doc.get(&id) {
+                self.paint_shape(&painter, s, look.theme, false, false, 1.0);
+            }
+        }
+        if let Some((b, rot)) = self.handle_frame() {
+            let corners: Vec<Pos2> = [
+                b.min,
+                Vec2::new(b.max.x, b.min.y),
+                b.max,
+                Vec2::new(b.min.x, b.max.y),
+            ]
+            .into_iter()
+            .map(|p| self.to_screen(Self::frame_point(&b, rot, p)))
+            .collect();
+            if rot == 0.0 {
+                let r = self.screen_rect(&b).expand(3.0);
+                painter.rect_stroke(r, 0.0, Stroke::new(1.5, accent), StrokeKind::Middle);
+            } else {
+                painter.add(egui::Shape::closed_line(corners, Stroke::new(1.5, accent)));
+            }
+            let cropping = self.cropping.is_some();
             for h in Handle::ALL {
-                let c = self.to_screen(h.at(&b));
+                let c = self.to_screen(Self::frame_point(&b, rot, h.at(&b)));
+                if cropping {
+                    // Crop handles are thick corner and edge bars, as in the reference.
+                    let size = if h.fx == 0.5 || h.fy == 0.5 {
+                        egui::vec2(10.0, 10.0)
+                    } else {
+                        egui::vec2(12.0, 12.0)
+                    };
+                    painter.rect_filled(egui::Rect::from_center_size(c, size), 1.0, accent);
+                    continue;
+                }
                 let hr = egui::Rect::from_center_size(c, egui::vec2(8.0, 8.0));
                 painter.rect(
                     hr,
@@ -1756,7 +2037,8 @@ impl Editor {
                 );
             }
             if let Some(h) = self.rotate_handle() {
-                let top = egui::pos2(h.x, r.min.y);
+                let top =
+                    self.to_screen(Self::frame_point(&b, rot, Vec2::new(b.center().x, b.min.y)));
                 painter.line_segment([top, h], Stroke::new(1.0, accent));
                 painter.circle(h, 5.0, Color32::WHITE, Stroke::new(1.5, accent));
             }
@@ -2047,19 +2329,29 @@ impl Editor {
                     );
                 }
             }
-            Kind::Image { asset, .. } => self.paint_image(painter, s, asset, alpha),
+            Kind::Image { asset, crop, .. } => {
+                self.paint_image(painter, s, asset, crop.unwrap_or(Crop::FULL), alpha)
+            }
             Kind::Line { .. } | Kind::Pen { .. } | Kind::Highlight { .. } => {}
         }
     }
 
-    fn paint_image(&self, painter: &egui::Painter, s: &Shape, asset: &str, alpha: f32) {
+    fn paint_image(&self, painter: &egui::Painter, s: &Shape, asset: &str, crop: Crop, alpha: f32) {
         let Some(c) = s.corners() else { return };
         let pts: Vec<Pos2> = c.iter().map(|p| self.to_screen(*p)).collect();
         match self.assets.get(asset) {
             Some(Asset::Ready(tex)) => {
                 let tint = Color32::WHITE.gamma_multiply(alpha);
-                let (u0, u1) = if s.flip_x { (1.0, 0.0) } else { (0.0, 1.0) };
-                let (v0, v1) = if s.flip_y { (1.0, 0.0) } else { (0.0, 1.0) };
+                let (u0, u1) = if s.flip_x {
+                    (crop.x1, crop.x0)
+                } else {
+                    (crop.x0, crop.x1)
+                };
+                let (v0, v1) = if s.flip_y {
+                    (crop.y1, crop.y0)
+                } else {
+                    (crop.y0, crop.y1)
+                };
                 let uv = [
                     egui::pos2(u0, v0),
                     egui::pos2(u1, v0),
@@ -2295,11 +2587,17 @@ impl Editor {
             }
             _ => return,
         };
+        let pivot = shape.rect().map(|r| self.to_screen(r.center()));
+        let view = self.view;
         let Some(editing) = self.editing.as_mut() else {
             return;
         };
         let mut done = false;
-        egui::Area::new(egui::Id::unique(("text-edit", &id)))
+        let turn = match shape.kind {
+            Kind::Arrow { .. } => 0.0,
+            _ => shape.rotation,
+        };
+        let shown = egui::Area::new(egui::Id::unique(("text-edit", &id)))
             .fixed_pos(pos)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
@@ -2323,6 +2621,22 @@ impl Editor {
                     done = true;
                 }
             });
+        // A turned shape's text is edited turned: what the editor painted is turned after it,
+        // about the shape's centre. (Clicks inside it still land as if it were upright.)
+        if turn != 0.0
+            && let Some(pivot) = pivot
+        {
+            let layer = shown.response.layer_id;
+            ui.ctx().graphics_mut(|g| {
+                let list = g.entry(layer);
+                for i in 0..list.next_idx().0 {
+                    list.mutate_shape(egui::layers::ShapeIdx(i), |c| {
+                        c.clip_rect = view;
+                        turn_shape(&mut c.shape, pivot, turn);
+                    });
+                }
+            });
+        }
         // Free text grows with what is typed, so the selection box and hit area follow it.
         if let Some(Kind::Text { rect, .. }) = self.doc.get(&id).map(|s| s.kind.clone()) {
             let m = Self::measure(ui, &editing.buffer, shape.style.size);
@@ -2333,6 +2647,42 @@ impl Editor {
         if done {
             self.finish_text();
         }
+    }
+}
+
+/// Turns a painted shape by `angle` about `pivot`, on screen.
+fn turn_shape(shape: &mut egui::Shape, pivot: Pos2, angle: f32) {
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let turn = |p: Pos2| pivot + rot * (p - pivot);
+    match shape {
+        egui::Shape::Vec(v) => v.iter_mut().for_each(|s| turn_shape(s, pivot, angle)),
+        egui::Shape::Text(t) => {
+            t.pos = turn(t.pos);
+            t.angle += angle;
+        }
+        egui::Shape::LineSegment { points, .. } => points.iter_mut().for_each(|p| *p = turn(*p)),
+        egui::Shape::Path(p) => p.points.iter_mut().for_each(|q| *q = turn(*q)),
+        egui::Shape::Circle(c) => c.center = turn(c.center),
+        egui::Shape::Mesh(m) => {
+            if let Some(m) = std::sync::Arc::get_mut(m) {
+                m.vertices.iter_mut().for_each(|v| v.pos = turn(v.pos));
+            }
+        }
+        egui::Shape::Rect(r) => {
+            let c = [
+                r.rect.left_top(),
+                r.rect.right_top(),
+                r.rect.right_bottom(),
+                r.rect.left_bottom(),
+            ];
+            let pts: Vec<Pos2> = c.into_iter().map(turn).collect();
+            *shape = egui::Shape::Path(egui::epaint::PathShape::convex_polygon(
+                pts,
+                r.fill,
+                egui::epaint::PathStroke::new(r.stroke.width, r.stroke.color),
+            ));
+        }
+        _ => {}
     }
 }
 

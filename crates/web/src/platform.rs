@@ -172,6 +172,44 @@ mod imp {
         input.click();
     }
 
+    /// Calls `got` with each picture pasted into the page. egui passes on only pasted text, so
+    /// pictures are taken from the paste event here.
+    pub fn listen_image_paste(got: impl Fn(Vec<u8>, String) + 'static) {
+        let Some(doc) = window().and_then(|w| w.document()) else {
+            return;
+        };
+        let got = std::rc::Rc::new(got);
+        let on_paste = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::ClipboardEvent)>::new(
+            move |e: web_sys::ClipboardEvent| {
+                let Some(items) = e.clipboard_data().map(|d| d.items()) else {
+                    return;
+                };
+                for i in 0..items.length() {
+                    let Some(item) = items.get(i) else { continue };
+                    let mime = item.type_();
+                    if item.kind() != "file" || !mime.starts_with("image/") {
+                        continue;
+                    }
+                    let Ok(Some(file)) = item.get_as_file() else {
+                        continue;
+                    };
+                    e.prevent_default();
+                    let got = got.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        if let Ok(buf) =
+                            wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
+                        {
+                            got(js_sys::Uint8Array::new(&buf).to_vec(), mime);
+                        }
+                    });
+                    return;
+                }
+            },
+        );
+        let _ = doc.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref());
+        on_paste.forget();
+    }
+
     /// Decodes an image with the browser's own decoders, down to at most `max` pixels a side.
     pub fn decode_image(
         bytes: Vec<u8>,
@@ -321,6 +359,7 @@ mod imp {
         std::env::var("WHITEBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:9160".to_owned())
     }
     pub fn pick_image(_: impl FnOnce(Vec<u8>, String) + 'static) {}
+    pub fn listen_image_paste(_: impl Fn(Vec<u8>, String) + 'static) {}
     pub fn decode_image(
         _: Vec<u8>,
         _: String,

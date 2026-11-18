@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use crate::geom::{Vec2, point_in_polygon};
-use crate::model::{Document, Kind};
+use crate::geom::{Rect, Vec2, point_in_polygon};
+use crate::model::{Crop, Document, Kind};
 
 /// `a / b`, or 1 when `b` is too small to divide by.
 pub(crate) fn ratio(a: f32, b: f32) -> f32 {
@@ -209,6 +209,26 @@ impl Document {
             if let Some(s) = self.get_mut(&id) {
                 s.frame = Some(frame.to_owned());
             }
+        }
+    }
+
+    /// Gives a box shape a new box (and a picture a new crop), keeping its turn.
+    pub fn set_box(&mut self, id: &str, rect: Rect, crop: Option<Crop>) {
+        let Some(s) = self.get_mut(id) else { return };
+        match &mut s.kind {
+            Kind::Image {
+                rect: r, crop: c, ..
+            } => {
+                *r = rect;
+                if crop.is_some() {
+                    *c = crop.filter(|k| *k != Crop::FULL);
+                }
+            }
+            Kind::Geo { rect: r, .. }
+            | Kind::Note { rect: r, .. }
+            | Kind::Text { rect: r, .. }
+            | Kind::Frame { rect: r, .. } => *r = rect,
+            _ => {}
         }
     }
 

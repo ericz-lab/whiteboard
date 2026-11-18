@@ -547,3 +547,60 @@ fn align_distribute_stack_and_stretch() {
     d.distribute(&ids[..2], true);
     assert_eq!(d, before);
 }
+
+#[test]
+fn crop_maps_between_the_shown_part_and_the_whole_picture() {
+    use board_core::model::Crop;
+    let full = r(0.0, 0.0, 400.0, 200.0);
+    let shown = r(100.0, 50.0, 300.0, 150.0);
+    let c = Crop::of(&shown, &full);
+    assert_eq!(
+        c,
+        Crop {
+            x0: 0.25,
+            y0: 0.25,
+            x1: 0.75,
+            y1: 0.75
+        }
+    );
+    assert_eq!(c.full_rect(&shown), full);
+    assert!(c.is_valid());
+    assert!(
+        !Crop {
+            x0: 0.5,
+            y0: 0.0,
+            x1: 0.5,
+            y1: 1.0
+        }
+        .is_valid()
+    );
+    // A stored crop out of range is refused.
+    let mut d = Document::default();
+    d.add(
+        style(Color::Black),
+        Kind::Image {
+            rect: shown,
+            asset: "a".repeat(64),
+            crop: Some(Crop {
+                x0: -0.5,
+                y0: 0.0,
+                x1: 1.0,
+                y1: 1.0,
+            }),
+        },
+    );
+    assert!(d.validate().is_err());
+    // An export clips a cropped picture to the shown part and lays the whole one out.
+    let mut d = Document::default();
+    d.add(
+        style(Color::Black),
+        Kind::Image {
+            rect: shown,
+            asset: "a".repeat(64),
+            crop: Some(c),
+        },
+    );
+    let svg = board_core::svg::export(&d, Theme::Light);
+    assert!(svg.contains("clip-path=\"url(#crop-"), "{svg}");
+    assert!(svg.contains(r#"width="400" height="200""#), "{svg}");
+}

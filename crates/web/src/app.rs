@@ -174,6 +174,14 @@ impl WhiteboardApp {
         let api = Api::new(ctx.clone(), platform::base_url());
         api.font(FONT_PATH);
         api.list();
+        let post = api.poster();
+        platform::listen_image_paste(move |bytes, mime| {
+            post(Msg::Picked {
+                bytes,
+                mime,
+                at: None,
+            })
+        });
         let app = WhiteboardApp {
             api,
             editor: Editor::new(board_core::Document::default()),

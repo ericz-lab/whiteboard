@@ -264,7 +264,7 @@ fn shape_body(out: &mut String, doc: &Document, s: &Shape, theme: Theme, o: &Exp
     let color = s.style.color.hex(theme);
     match &s.kind {
         Kind::Frame { rect, name } => frame_svg(out, doc, s, rect, name, theme, o),
-        Kind::Image { rect, asset } => {
+        Kind::Image { rect, asset, crop } => {
             let c = rect.center();
             let (sx, sy) = (
                 if s.flip_x { -1.0 } else { 1.0 },
@@ -281,15 +281,33 @@ fn shape_body(out: &mut String, doc: &Document, s: &Shape, theme: Theme, o: &Exp
             } else {
                 String::new()
             };
+            // A cropped picture is laid out whole and clipped to the shown part.
+            let full = crop.map_or(*rect, |k| k.full_rect(rect));
+            let clip = if crop.is_some() {
+                let id = format!("crop-{}", s.id);
+                let _ = write!(
+                    out,
+                    r#"<clipPath id="{id}"><rect x="{}" y="{}" width="{}" height="{}"/></clipPath>"#,
+                    num(rect.min.x),
+                    num(rect.min.y),
+                    num(rect.width()),
+                    num(rect.height())
+                );
+                format!(r#" clip-path="url(#{id})""#)
+            } else {
+                String::new()
+            };
+            let _ = write!(out, "<g{clip}><g{flip}>");
             let _ = write!(
                 out,
-                r#"<image href="{}" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none"{flip}/>"#,
+                r#"<image href="{}" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none"/>"#,
                 escape(&(o.href)(asset)),
-                num(rect.min.x),
-                num(rect.min.y),
-                num(rect.width()),
-                num(rect.height())
+                num(full.min.x),
+                num(full.min.y),
+                num(full.width()),
+                num(full.height())
             );
+            out.push_str("</g></g>");
         }
         Kind::Geo { rect, label, .. } => {
             if !label.is_empty() {

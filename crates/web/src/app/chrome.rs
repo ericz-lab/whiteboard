@@ -317,6 +317,12 @@ impl WhiteboardApp {
             self.editor.ungroup_selection();
             ui.close();
         }
+        if let Some(id) = self.editor.single_image()
+            && item(ui, l.t("Crop", "裁剪"), "", true)
+        {
+            self.editor.start_crop(id);
+            ui.close();
+        }
         if item(ui, l.t("Flip horizontal", "水平翻转"), "⇧ H", n >= 1) {
             self.editor.flip(true);
             ui.close();
@@ -860,7 +866,7 @@ impl WhiteboardApp {
         let l = self.lang;
         ui.label(RichText::new(l.t("Keyboard shortcuts", "快捷键")).strong());
         ui.add_space(4.0);
-        let rows: [(&str, &str, &str); 30] = [
+        let rows: [(&str, &str, &str); 31] = [
             ("Select", "选择", "V"),
             ("Hand", "抓手", "H / Space"),
             ("Draw", "画笔", "D"),
@@ -879,6 +885,7 @@ impl WhiteboardApp {
                 "⇧ D / K / F",
             ),
             ("Insert image", "插入图片", "⌘ U"),
+            ("Crop image", "裁剪图片", "2× click"),
             ("Group / ungroup", "编组 / 取消编组", "⌘ G / ⇧ ⌘ G"),
             ("Flip", "翻转", "⇧ H / ⇧ V"),
             ("Lock", "锁定", "⇧ L"),

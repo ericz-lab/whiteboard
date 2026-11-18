@@ -113,8 +113,60 @@ pub enum Kind {
         #[serde(default)]
         name: String,
     },
-    /// A picture stored on the server under `asset` (the SHA-256 of its bytes).
-    Image { rect: Rect, asset: String },
+    /// A picture stored on the server under `asset` (the SHA-256 of its bytes). `rect` is the
+    /// part shown; `crop` says which part of the picture that is.
+    Image {
+        rect: Rect,
+        asset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop: Option<Crop>,
+    },
+}
+
+/// The shown part of a picture, as fractions of its width and height (0..1, min < max).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Crop {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl Crop {
+    pub const FULL: Crop = Crop {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 1.0,
+        y1: 1.0,
+    };
+
+    pub fn is_valid(&self) -> bool {
+        [self.x0, self.y0, self.x1, self.y1]
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            && self.x1 - self.x0 > 1e-4
+            && self.y1 - self.y0 > 1e-4
+    }
+
+    /// The whole picture's box, given the box `shown` of this part of it.
+    pub fn full_rect(&self, shown: &Rect) -> Rect {
+        let w = shown.width() / (self.x1 - self.x0);
+        let h = shown.height() / (self.y1 - self.y0);
+        let min = Vec2::new(shown.min.x - self.x0 * w, shown.min.y - self.y0 * h);
+        Rect::from_min_size(min, Vec2::new(w, h))
+    }
+
+    /// The crop that shows `shown` of a picture laid out over `full`.
+    pub fn of(shown: &Rect, full: &Rect) -> Crop {
+        let fx = |x: f32| ((x - full.min.x) / full.width()).clamp(0.0, 1.0);
+        let fy = |y: f32| ((y - full.min.y) / full.height()).clamp(0.0, 1.0);
+        Crop {
+            x0: fx(shown.min.x),
+            y0: fy(shown.min.y),
+            x1: fx(shown.max.x),
+            y1: fy(shown.max.y),
+        }
+    }
 }
 
 /// Longest frame name.
@@ -444,8 +496,8 @@ impl Document {
                 | Kind::Note { rect, .. }
                 | Kind::Text { rect, .. }
                 | Kind::Frame { rect, .. } => ok(rect.min) && ok(rect.max),
-                Kind::Image { rect, asset } => {
-                    if !is_asset_id(asset) {
+                Kind::Image { rect, asset, crop } => {
+                    if !is_asset_id(asset) || crop.is_some_and(|c| !c.is_valid()) {
                         return Err(Error::BadAsset(s.id.clone()));
                     }
                     ok(rect.min) && ok(rect.max)

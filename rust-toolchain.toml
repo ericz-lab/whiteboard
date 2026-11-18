@@ -1,0 +1,7 @@
+# One toolchain on every machine that builds this app (egui 0.37 needs rustc 1.95);
+# rustup installs it on first use, together with the wasm target and the gate's tools.
+[toolchain]
+channel = "1.95.0"
+targets = ["wasm32-unknown-unknown"]
+components = ["rustfmt", "clippy"]
+profile = "minimal"

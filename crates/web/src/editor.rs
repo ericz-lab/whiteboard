@@ -7,6 +7,7 @@
 use board_core::arrange::Align;
 use board_core::render::{self, Prim};
 use board_core::svg::{LABEL_PADDING, LINE_HEIGHT, NOTE_PADDING};
+use board_core::transform::ROTATE_STEP;
 use board_core::{
     Color, Dash, Document, End, Fill, Geo, History, Kind, Rect, Shape, Size, Style, StyleChange,
     Theme, Vec2,
@@ -20,6 +21,16 @@ pub const CLIP_PREFIX: &str = "whiteboard/v1:";
 const MIN_ZOOM: f32 = 0.05;
 const MAX_ZOOM: f32 = 8.0;
 const HANDLE_PX: f32 = 9.0;
+/// How far above the selection the rotate handle sits, in screen px.
+const ROTATE_PX: f32 = 22.0;
+/// Snap distance in screen px.
+const SNAP_PX: f32 = 8.0;
+/// Laser: fading starts this long after the last point and takes `LASER_FADE` (seconds).
+const LASER_HOLD: f64 = 1.2;
+const LASER_FADE: f64 = 0.5;
+/// Frame heading: height and gap above the frame, in screen px.
+const HEADING_H: f32 = 24.0;
+const HEADING_GAP: f32 = 4.0;
 const GRID: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,17 +44,25 @@ pub enum Tool {
     Text,
     Note,
     Eraser,
+    Highlight,
+    Laser,
+    Frame,
+    /// Not a tool one stays on: picking it opens the file chooser for an image.
+    Asset,
 }
 
 impl Tool {
     pub fn creates(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Hand | Tool::Eraser)
+        !matches!(
+            self,
+            Tool::Select | Tool::Hand | Tool::Eraser | Tool::Laser | Tool::Asset
+        )
     }
     /// Tools that tool lock keeps after a shape is made (not freehand ones, which stay anyway).
     pub fn lockable(self) -> bool {
         matches!(
             self,
-            Tool::Geo(_) | Tool::Line | Tool::Arrow | Tool::Text | Tool::Note
+            Tool::Geo(_) | Tool::Line | Tool::Arrow | Tool::Text | Tool::Note | Tool::Frame
         )
     }
 }
@@ -140,7 +159,9 @@ enum Which {
 enum Drag {
     None,
     Pan,
+    /// `base` is what the move starts from (with any alt copies); `before` is the undo point.
     Move {
+        base: Document,
         before: Document,
         start: Vec2,
     },
@@ -171,6 +192,19 @@ enum Drag {
     Erase {
         hits: Vec<String>,
     },
+    Rotate {
+        before: Document,
+        center: Vec2,
+        start: f32,
+    },
+    Laser,
+}
+
+/// A loaded picture, or where its loading stands.
+pub enum Asset {
+    Loading,
+    Ready(egui::TextureHandle),
+    Failed,
 }
 
 pub struct TextEditing {
@@ -201,6 +235,17 @@ pub struct Editor {
     drag: Drag,
     bind_hint: Option<String>,
     view: egui::Rect,
+    /// Snap to other shapes while moving without holding ⌘ (with ⌘ when off).
+    pub snap_mode: bool,
+    /// The snap lines of the current move, in canvas units.
+    snaps: Vec<(Vec2, Vec2)>,
+    /// Laser strokes of the current gesture and when the last point was added.
+    laser: Vec<Vec<Vec2>>,
+    laser_at: f64,
+    now: f64,
+    /// Pictures by asset id; the app loads what `missing` asks for.
+    pub assets: std::collections::HashMap<String, Asset>,
+    pub missing: std::cell::RefCell<Vec<String>>,
 }
 
 impl Editor {
@@ -221,7 +266,125 @@ impl Editor {
             drag: Drag::None,
             bind_hint: None,
             view: egui::Rect::NOTHING,
+            snap_mode: false,
+            snaps: Vec::new(),
+            laser: Vec::new(),
+            laser_at: 0.0,
+            now: 0.0,
+            assets: std::collections::HashMap::new(),
+            missing: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// The top-most unlocked shape at `w`: a frame by its heading or edge, anything else by its
+    /// ink or inside.
+    fn pick(&self, w: Vec2) -> Option<String> {
+        let sp = self.to_screen(w);
+        if let Some(s) = self
+            .doc
+            .shapes
+            .iter()
+            .rev()
+            .filter(|s| !s.locked)
+            .find(|s| self.heading_rect(s).is_some_and(|r| r.contains(sp)))
+        {
+            return Some(s.id.clone());
+        }
+        let tol = self.tolerance();
+        self.doc
+            .shapes
+            .iter()
+            .rev()
+            .filter(|s| !s.locked)
+            .find(|s| self.doc.hits(s, w, tol))
+            .map(|s| s.id.clone())
+    }
+
+    /// Where a frame's heading is on screen.
+    fn heading_rect(&self, s: &Shape) -> Option<egui::Rect> {
+        let Kind::Frame { rect, name } = &s.kind else {
+            return None;
+        };
+        let at = self.to_screen(s.to_page(rect.min));
+        let label = if name.is_empty() { "Frame" } else { name };
+        let text_w: f32 = label
+            .chars()
+            .map(|c| if c.is_ascii() { 7.0 } else { 12.5 })
+            .sum();
+        let w = (text_w + 12.0)
+            .max(32.0)
+            .min((rect.width() * self.camera.zoom).max(32.0));
+        Some(egui::Rect::from_min_size(
+            egui::pos2(at.x, at.y - HEADING_GAP - HEADING_H),
+            egui::vec2(w, HEADING_H),
+        ))
+    }
+
+    /// The shape and the rest of its group.
+    fn grouped(&self, id: String) -> Vec<String> {
+        self.doc.with_groups(&[id])
+    }
+
+    pub fn group_selection(&mut self) {
+        self.edit(|d, ids| {
+            d.group(ids);
+        });
+    }
+    pub fn ungroup_selection(&mut self) {
+        self.edit(|d, ids| d.ungroup(ids));
+    }
+    pub fn can_ungroup(&self) -> bool {
+        self.selection
+            .iter()
+            .any(|id| self.doc.get(id).is_some_and(|s| s.group.is_some()))
+    }
+    /// Locks the selection, or unlocks it when it is all locked already.
+    pub fn toggle_lock(&mut self) {
+        let all = self
+            .selection
+            .iter()
+            .all(|id| self.doc.get(id).is_some_and(|s| s.locked));
+        self.edit(|d, ids| d.set_locked(ids, !all));
+        if !all {
+            self.selection.clear();
+        }
+    }
+    pub fn unlock_all(&mut self) {
+        self.edit(|d, _| d.unlock_all());
+    }
+    pub fn any_locked(&self) -> bool {
+        self.doc.shapes.iter().any(|s| s.locked)
+    }
+    pub fn flip(&mut self, horizontal: bool) {
+        self.edit(|d, ids| d.flip(ids, horizontal));
+    }
+    pub fn rotate_by(&mut self, angle: f32) {
+        let Some(c) = self.doc.bounds_of(&self.selection).map(|b| b.center()) else {
+            return;
+        };
+        self.edit(|d, ids| d.rotate(ids, c, angle));
+    }
+
+    /// Places a picture of `size` pixels in the middle of the view, scaled down to fit.
+    pub fn insert_image(&mut self, asset: String, size: Vec2, at: Option<Pos2>) {
+        let before = self.doc.clone();
+        let room = self.view.size() / self.camera.zoom * 0.7;
+        let k = (room.x / size.x.max(1.0))
+            .min(room.y / size.y.max(1.0))
+            .min(1.0);
+        let size = Vec2::new((size.x * k).max(8.0), (size.y * k).max(8.0));
+        let c = self.to_world(at.unwrap_or(self.view.center()));
+        let id = self.doc.add(
+            self.new_shape_style(),
+            Kind::Image {
+                rect: Rect::from_min_size(c - size / 2.0, size),
+                asset,
+            },
+        );
+        self.doc.reparent(std::slice::from_ref(&id));
+        self.tool = Tool::Select;
+        self.selection = vec![id];
+        self.commit(before);
     }
 
     fn origin(&self) -> Pos2 {
@@ -300,7 +463,13 @@ impl Editor {
     pub fn select_all(&mut self) {
         self.finish_text();
         self.tool = Tool::Select;
-        self.selection = self.doc.shapes.iter().map(|s| s.id.clone()).collect();
+        self.selection = self
+            .doc
+            .shapes
+            .iter()
+            .filter(|s| !s.locked)
+            .map(|s| s.id.clone())
+            .collect();
     }
     /// A right click: the shape under the pointer joins or becomes the selection, or the
     /// selection clears on empty canvas.
@@ -313,7 +482,7 @@ impl Editor {
             .map(|s| s.id.clone());
         match hit {
             Some(id) if self.selection.contains(&id) => {}
-            Some(id) => self.selection = vec![id],
+            Some(id) => self.selection = self.grouped(id),
             None => self.selection.clear(),
         }
     }
@@ -439,6 +608,9 @@ impl Editor {
     pub fn set_tool(&mut self, tool: Tool) {
         if let Tool::Geo(g) = tool {
             self.last_geo = g;
+        }
+        if tool == Tool::Asset {
+            return;
         }
         self.finish_text();
         self.tool = tool;
@@ -643,6 +815,15 @@ impl Editor {
         if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             self.delete_selection();
         }
+        if pressed(Modifiers::NONE, Key::Enter)
+            && let [id] = self.selection.as_slice()
+            && self.doc.get(id).and_then(Shape::text).is_some()
+        {
+            let id = id.clone();
+            let before = self.doc.clone();
+            self.start_text(id, before);
+            return;
+        }
         if pressed(Modifiers::NONE, Key::Escape) {
             self.selection.clear();
             self.tool = Tool::Select;
@@ -679,6 +860,12 @@ impl Editor {
                 self.edit(|doc, ids| doc.translate(ids, d * step));
             }
         }
+        if pressed(shift_cmd, Key::G) {
+            self.ungroup_selection();
+        }
+        if pressed(cmd, Key::G) {
+            self.group_selection();
+        }
         if pressed(Modifiers::ALT | Modifiers::SHIFT, Key::H) {
             self.distribute(true);
         }
@@ -697,6 +884,18 @@ impl Editor {
                 self.align(how);
             }
         }
+        if pressed(Modifiers::SHIFT, Key::H) {
+            self.flip(true);
+        }
+        if pressed(Modifiers::SHIFT, Key::V) {
+            self.flip(false);
+        }
+        if pressed(Modifiers::SHIFT, Key::L) {
+            self.toggle_lock();
+        }
+        if pressed(Modifiers::SHIFT, Key::D) {
+            self.set_tool(Tool::Highlight);
+        }
         if pressed(Modifiers::NONE, Key::Q) {
             self.tool_lock = !self.tool_lock;
         }
@@ -713,12 +912,73 @@ impl Editor {
             (Key::T, Tool::Text),
             (Key::N, Tool::Note),
             (Key::E, Tool::Eraser),
+            (Key::K, Tool::Laser),
+            (Key::F, Tool::Frame),
         ];
         for (key, tool) in tools {
             if pressed(Modifiers::NONE, key) {
                 self.set_tool(tool);
             }
         }
+    }
+
+    /// The move `d` adjusted so the moving shapes' edges or centres line up with another
+    /// shape's, within the snap distance; and the lines to show for it.
+    fn snap_move(&self, base: &Document, moving: &[String], d: Vec2) -> (Vec2, Vec<(Vec2, Vec2)>) {
+        let ids = base.with_children(moving);
+        let Some(b) = base.bounds_of(&ids) else {
+            return (d, Vec::new());
+        };
+        let seen = Rect::from_points(self.to_world(self.view.min), self.to_world(self.view.max));
+        let others: Vec<Rect> = base
+            .shapes
+            .iter()
+            .filter(|s| !ids.contains(&s.id) && !matches!(s.kind, Kind::Arrow { .. }))
+            .map(|s| base.bounds(s))
+            .filter(|r| r.intersects(&seen))
+            .collect();
+        let reach = SNAP_PX / self.camera.zoom;
+        let axis = |mine: [f32; 3], pick: &dyn Fn(&Rect) -> [f32; 3]| -> Option<f32> {
+            let mut best: Option<f32> = None;
+            for o in &others {
+                for c in pick(o) {
+                    for m in mine {
+                        let gap = c - m;
+                        if gap.abs() <= reach && best.is_none_or(|b| gap.abs() < b.abs()) {
+                            best = Some(gap);
+                        }
+                    }
+                }
+            }
+            best
+        };
+        let xs = |r: &Rect| [r.min.x, r.center().x, r.max.x];
+        let ys = |r: &Rect| [r.min.y, r.center().y, r.max.y];
+        let moved = b.translate(d);
+        let dx = axis(xs(&moved), &xs).unwrap_or(0.0);
+        let dy = axis(ys(&moved), &ys).unwrap_or(0.0);
+        let d = d + Vec2::new(dx, dy);
+        let at = b.translate(d);
+        let mut lines = Vec::new();
+        for o in &others {
+            for x in xs(&at) {
+                if xs(o).iter().any(|c| (c - x).abs() < 0.01) {
+                    lines.push((
+                        Vec2::new(x, at.min.y.min(o.min.y)),
+                        Vec2::new(x, at.max.y.max(o.max.y)),
+                    ));
+                }
+            }
+            for y in ys(&at) {
+                if ys(o).iter().any(|c| (c - y).abs() < 0.01) {
+                    lines.push((
+                        Vec2::new(at.min.x.min(o.min.x), y),
+                        Vec2::new(at.max.x.max(o.max.x), y),
+                    ));
+                }
+            }
+        }
+        (d, lines)
     }
 
     /// The selection's bounds, when it can be resized with handles.
@@ -728,6 +988,18 @@ impl Editor {
             [one] if matches!(self.doc.get(one).map(|s| &s.kind), Some(Kind::Arrow { .. })) => None,
             ids => self.doc.bounds_of(ids),
         }
+    }
+
+    /// The rotate handle: a dot above the middle of the selection's top edge.
+    fn rotate_handle(&self) -> Option<Pos2> {
+        let b = self.handle_box()?;
+        let top = self.to_screen(Vec2::new(b.center().x, b.min.y));
+        Some(top - egui::vec2(0.0, ROTATE_PX))
+    }
+
+    fn rotate_under(&self, p: Pos2) -> bool {
+        self.rotate_handle()
+            .is_some_and(|h| h.distance(p) <= HANDLE_PX)
     }
 
     fn handle_under(&self, p: Pos2) -> Option<(Handle, Rect)> {
@@ -812,23 +1084,23 @@ impl Editor {
         {
             return;
         }
-        let shift = ui.input(|i| i.modifiers.shift);
+        let (shift, alt, cmd) =
+            ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.modifiers.command));
         let hover = response.hover_pos();
+        self.now = ui.input(|i| i.time);
 
         // Cursor feedback before anything is pressed.
         if let Some(p) = hover
             && matches!(self.drag, Drag::None)
         {
             if self.tool == Tool::Select {
-                if let Some((h, _)) = self.handle_under(p) {
+                if self.rotate_under(p) {
+                    ui.ctx().set_cursor_icon(CursorIcon::Alias);
+                } else if let Some((h, _)) = self.handle_under(p) {
                     ui.ctx().set_cursor_icon(h.cursor());
                 } else if self.arrow_end_under(p).is_some() {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                } else if self
-                    .doc
-                    .hit_test(self.to_world(p), self.tolerance())
-                    .is_some()
-                {
+                } else if self.pick(self.to_world(p)).is_some() {
                     ui.ctx().set_cursor_icon(CursorIcon::Move);
                 }
             } else if self.tool == Tool::Text {
@@ -843,10 +1115,8 @@ impl Editor {
                 let w = self.to_world(p);
                 let before = self.doc.clone();
                 match self
-                    .doc
-                    .hit_test(w, self.tolerance())
-                    .filter(|s| s.text().is_some())
-                    .map(|s| s.id.clone())
+                    .pick(w)
+                    .filter(|id| self.doc.get(id).and_then(Shape::text).is_some())
                 {
                     Some(id) => self.start_text(id, before),
                     None => {
@@ -872,13 +1142,13 @@ impl Editor {
                 .or(response.interact_pointer_pos());
             if let Some(p) = p {
                 self.finish_text();
-                self.drag_start(p, shift);
+                self.drag_start(p, shift, alt);
             }
         }
         if response.dragged_by(egui::PointerButton::Primary)
             && let Some(p) = response.interact_pointer_pos()
         {
-            self.drag_update(p, shift);
+            self.drag_update(p, shift, cmd);
         }
         if response.drag_stopped() {
             self.drag_end(ui);
@@ -901,27 +1171,53 @@ impl Editor {
     fn click(&mut self, ui: &egui::Ui, w: Vec2, shift: bool) {
         match self.tool {
             Tool::Select => {
-                let hit = self.doc.hit_test(w, self.tolerance()).map(|s| s.id.clone());
+                let hit = self.pick(w).map(|id| self.grouped(id));
                 match (hit, shift) {
-                    (Some(id), true) => {
-                        if let Some(i) = self.selection.iter().position(|s| *s == id) {
-                            self.selection.remove(i);
+                    (Some(ids), true) => {
+                        if self.selection.contains(&ids[0]) {
+                            self.selection.retain(|s| !ids.contains(s));
                         } else {
-                            self.selection.push(id);
+                            self.selection.extend(ids);
                         }
                     }
-                    (Some(id), false) => self.selection = vec![id],
+                    (Some(ids), false) => self.selection = ids,
                     (None, false) => self.selection.clear(),
                     (None, true) => {}
                 }
             }
             Tool::Eraser => {
-                if let Some(id) = self.doc.hit_test(w, self.tolerance()).map(|s| s.id.clone()) {
+                if let Some(id) = self.pick(w) {
                     let before = self.doc.clone();
-                    self.doc.delete(&[id]);
+                    let ids = self.grouped(id);
+                    self.doc.delete(&ids);
+                    self.selection.retain(|s| !ids.contains(s));
                     self.commit(before);
                 }
             }
+            Tool::Frame => {
+                let before = self.doc.clone();
+                let size = Vec2::new(320.0, 180.0);
+                let id = self.doc.add(
+                    self.new_shape_style(),
+                    Kind::Frame {
+                        rect: Rect::from_min_size(w - size / 2.0, size),
+                        name: String::new(),
+                    },
+                );
+                self.doc.adopt(&id);
+                self.after_create();
+                self.selection = vec![id];
+                self.commit(before);
+            }
+            Tool::Highlight => {
+                let before = self.doc.clone();
+                let id = self
+                    .doc
+                    .add(self.new_shape_style(), Kind::Highlight { points: vec![w] });
+                self.doc.reparent(&[id]);
+                self.commit(before);
+            }
+            Tool::Laser | Tool::Asset => {}
             Tool::Geo(_) | Tool::Note => {
                 let before = self.doc.clone();
                 let (kind, size) = match self.tool {
@@ -951,6 +1247,7 @@ impl Editor {
                 if kind.is_none() {
                     self.start_text(id, before);
                 } else {
+                    self.doc.reparent(std::slice::from_ref(&id));
                     self.selection = vec![id];
                     self.commit(before);
                 }
@@ -963,8 +1260,10 @@ impl Editor {
             }
             Tool::Pen => {
                 let before = self.doc.clone();
-                self.doc
+                let id = self
+                    .doc
                     .add(self.new_shape_style(), Kind::Pen { points: vec![w] });
+                self.doc.reparent(&[id]);
                 self.commit(before);
             }
             Tool::Hand | Tool::Line | Tool::Arrow => {}
@@ -980,30 +1279,48 @@ impl Editor {
         s
     }
 
-    fn drag_start(&mut self, p: Pos2, shift: bool) {
+    fn drag_start(&mut self, p: Pos2, shift: bool, alt: bool) {
         let w = self.to_world(p);
         let before = self.doc.clone();
         self.drag = match self.tool {
             Tool::Select => {
                 if let Some((id, which)) = self.arrow_end_under(p) {
                     Drag::ArrowEnd { before, id, which }
+                } else if self.rotate_under(p)
+                    && let Some(b) = self.handle_box()
+                {
+                    let center = b.center();
+                    let d = w - center;
+                    Drag::Rotate {
+                        before,
+                        center,
+                        start: d.y.atan2(d.x),
+                    }
                 } else if let Some((handle, from)) = self.handle_under(p) {
                     Drag::Resize {
                         before,
                         handle,
                         from,
                     }
-                } else if let Some(id) =
-                    self.doc.hit_test(w, self.tolerance()).map(|s| s.id.clone())
-                {
+                } else if let Some(id) = self.pick(w) {
                     if !self.selection.contains(&id) {
+                        let ids = self.grouped(id);
                         if shift {
-                            self.selection.push(id);
+                            self.selection.extend(ids);
                         } else {
-                            self.selection = vec![id];
+                            self.selection = ids;
                         }
                     }
-                    Drag::Move { before, start: w }
+                    if alt {
+                        // Alt-drag moves a copy and leaves the original.
+                        let ids = self.selection.clone();
+                        self.selection = self.doc.duplicate(&ids, Vec2::ZERO);
+                    }
+                    Drag::Move {
+                        base: self.doc.clone(),
+                        before,
+                        start: w,
+                    }
                 } else {
                     let base = if shift {
                         self.selection.clone()
@@ -1079,21 +1396,89 @@ impl Editor {
                     .add(self.new_shape_style(), Kind::Pen { points: vec![w] });
                 Drag::Pen { before, id }
             }
+            Tool::Highlight => {
+                let id = self
+                    .doc
+                    .add(self.new_shape_style(), Kind::Highlight { points: vec![w] });
+                Drag::Pen { before, id }
+            }
+            Tool::Frame => {
+                let id = self.doc.add(
+                    self.new_shape_style(),
+                    Kind::Frame {
+                        rect: Rect::from_points(w, w),
+                        name: String::new(),
+                    },
+                );
+                Drag::Create {
+                    before,
+                    id,
+                    start: w,
+                }
+            }
+            Tool::Laser => {
+                if self.now - self.laser_at > LASER_HOLD + LASER_FADE {
+                    self.laser.clear();
+                }
+                self.laser.push(vec![w]);
+                self.laser_at = self.now;
+                Drag::Laser
+            }
             Tool::Eraser => Drag::Erase { hits: Vec::new() },
-            Tool::Text | Tool::Hand => Drag::None,
+            Tool::Text | Tool::Hand | Tool::Asset => Drag::None,
         };
     }
 
-    fn drag_update(&mut self, p: Pos2, shift: bool) {
+    fn drag_update(&mut self, p: Pos2, shift: bool, cmd: bool) {
         let w = self.to_world(p);
-        let tol = self.tolerance();
         let zoom = self.camera.zoom;
         let selection = self.selection.clone();
+        let snapping = self.snap_mode != cmd;
         match &mut self.drag {
-            Drag::Move { before, start } => {
-                let mut d = before.clone();
-                d.translate(&selection, w - *start);
+            Drag::Move { base, start, .. } => {
+                let mut delta = w - *start;
+                if shift {
+                    // Keep to the axis moved along most.
+                    if delta.x.abs() > delta.y.abs() {
+                        delta.y = 0.0;
+                    } else {
+                        delta.x = 0.0;
+                    }
+                }
+                let base = base.clone();
+                self.snaps.clear();
+                if snapping {
+                    let (d, lines) = self.snap_move(&base, &selection, delta);
+                    delta = d;
+                    self.snaps = lines;
+                }
+                let mut d = base;
+                d.translate(&selection, delta);
                 self.doc = d;
+            }
+            Drag::Rotate {
+                before,
+                center,
+                start,
+            } => {
+                let d = w - *center;
+                let mut angle = d.y.atan2(d.x) - *start;
+                angle = if shift {
+                    (angle / ROTATE_STEP).round() * ROTATE_STEP
+                } else {
+                    angle.to_degrees().round().to_radians()
+                };
+                let mut doc = before.clone();
+                doc.rotate(&selection, *center, angle);
+                self.doc = doc;
+            }
+            Drag::Laser => {
+                if let Some(line) = self.laser.last_mut()
+                    && line.last().is_none_or(|l| l.distance(w) * zoom > 1.5)
+                {
+                    line.push(w);
+                }
+                self.laser_at = self.now;
             }
             Drag::Resize {
                 before,
@@ -1123,7 +1508,13 @@ impl Editor {
                 *now = w;
                 let area = Rect::from_points(*start, w);
                 let mut sel = base.clone();
-                for id in self.doc.ids_in_rect(&area) {
+                let inside: Vec<String> = self
+                    .doc
+                    .ids_in_rect(&area)
+                    .into_iter()
+                    .filter(|id| self.doc.get(id).is_some_and(|s| !s.locked))
+                    .collect();
+                for id in self.doc.with_groups(&inside) {
                     if !sel.contains(&id) {
                         sel.push(id);
                     }
@@ -1139,9 +1530,9 @@ impl Editor {
                 }
                 if let Some(s) = self.doc.get_mut(id) {
                     match &mut s.kind {
-                        Kind::Geo { rect, .. } | Kind::Note { rect, .. } => {
-                            *rect = Rect::from_points(*start, end)
-                        }
+                        Kind::Geo { rect, .. }
+                        | Kind::Note { rect, .. }
+                        | Kind::Frame { rect, .. } => *rect = Rect::from_points(*start, end),
                         Kind::Line { points } => {
                             if let Some(last) = points.last_mut() {
                                 *last = end;
@@ -1168,18 +1559,24 @@ impl Editor {
                 self.bind_hint = target;
             }
             Drag::Pen { id, .. } => {
-                if let Some(Kind::Pen { points }) = self.doc.get_mut(id).map(|s| &mut s.kind)
+                if let Some(Kind::Pen { points } | Kind::Highlight { points }) =
+                    self.doc.get_mut(id).map(|s| &mut s.kind)
                     && points.last().is_none_or(|l| l.distance(w) * zoom > 1.5)
                     && points.len() < board_core::model::MAX_POINTS
                 {
                     points.push(w);
                 }
             }
-            Drag::Erase { hits } => {
-                if let Some(id) = self.doc.hit_test(w, tol).map(|s| s.id.clone())
-                    && !hits.contains(&id)
-                {
-                    hits.push(id);
+            Drag::Erase { .. } => {
+                if let Some(id) = self.pick(w) {
+                    let ids = self.grouped(id);
+                    if let Drag::Erase { hits } = &mut self.drag {
+                        for id in ids {
+                            if !hits.contains(&id) {
+                                hits.push(id);
+                            }
+                        }
+                    }
                 }
             }
             Drag::None | Drag::Pan => {}
@@ -1190,7 +1587,14 @@ impl Editor {
         let drag = std::mem::replace(&mut self.drag, Drag::None);
         let zoom = self.camera.zoom;
         match drag {
-            Drag::Move { before, .. } | Drag::Resize { before, .. } => self.commit(before),
+            Drag::Move { before, .. } => {
+                self.snaps.clear();
+                let moved: Vec<String> = self.selection.clone();
+                self.doc.reparent(&moved);
+                self.commit(before);
+            }
+            Drag::Resize { before, .. } | Drag::Rotate { before, .. } => self.commit(before),
+            Drag::Laser => {}
             Drag::Create { before, id, .. } => {
                 let tiny = self.doc.get(&id).is_some_and(|s| {
                     let b = self.doc.bounds(s);
@@ -1206,6 +1610,11 @@ impl Editor {
                     return;
                 }
                 let note = matches!(self.doc.get(&id).map(|s| &s.kind), Some(Kind::Note { .. }));
+                if self.doc.get(&id).is_some_and(Shape::is_frame) {
+                    self.doc.adopt(&id);
+                } else {
+                    self.doc.reparent(std::slice::from_ref(&id));
+                }
                 self.after_create();
                 if note {
                     self.start_text(id, before);
@@ -1237,7 +1646,10 @@ impl Editor {
                 }
                 self.commit(before);
             }
-            Drag::Pen { before, .. } => self.commit(before),
+            Drag::Pen { before, id } => {
+                self.doc.reparent(&[id]);
+                self.commit(before);
+            }
             Drag::Erase { hits } => {
                 if !hits.is_empty() {
                     let before = self.doc.clone();
@@ -1258,26 +1670,25 @@ impl Editor {
         painter.rect_filled(self.view, 0.0, Color32::from_rgb(r, g, b));
         self.paint_grid(&painter, look);
 
-        let erasing: &[String] = match &self.drag {
-            Drag::Erase { hits } => hits,
-            _ => &[],
-        };
-        let editing = self.editing.as_ref().map(|t| t.id.as_str());
-        for s in &self.doc.shapes {
-            let faded = erasing.contains(&s.id);
-            self.paint_shape(
-                &painter,
-                s,
-                look.theme,
-                faded,
-                editing == Some(s.id.as_str()),
-            );
-        }
+        // Shapes in a frame are painted with it, clipped to it.
+        let top: Vec<&Shape> = self
+            .doc
+            .shapes
+            .iter()
+            .filter(|s| s.frame.as_deref().is_none_or(|f| self.doc.get(f).is_none()))
+            .collect();
+        self.paint_layer(&painter, &top, look);
 
         // Selection.
         let accent = look.accent;
+        let mut groups: Vec<&str> = Vec::new();
         for id in &self.selection {
             if let Some(s) = self.doc.get(id) {
+                if let Some(g) = s.group.as_deref()
+                    && !groups.contains(&g)
+                {
+                    groups.push(g);
+                }
                 if let Some((a, b)) = self.doc.arrow_points(s) {
                     if self.selection.len() == 1 {
                         for p in [a, b] {
@@ -1291,13 +1702,43 @@ impl Editor {
                     }
                     continue;
                 }
-                let r = self.screen_rect(&self.doc.bounds(s)).expand(3.0);
-                painter.rect_stroke(
-                    r,
-                    2.0,
-                    Stroke::new(1.0, accent.gamma_multiply(0.6)),
-                    StrokeKind::Middle,
-                );
+                let stroke = Stroke::new(1.0, accent.gamma_multiply(0.6));
+                match s.corners() {
+                    Some(c) if s.rotation != 0.0 => {
+                        let pts: Vec<Pos2> = c.iter().map(|p| self.to_screen(*p)).collect();
+                        painter.add(egui::Shape::closed_line(pts, stroke));
+                    }
+                    _ => {
+                        let r = self.screen_rect(&self.doc.bounds(s)).expand(3.0);
+                        painter.rect_stroke(r, 2.0, stroke, StrokeKind::Middle);
+                    }
+                }
+            }
+        }
+        // A group shows as a dashed box around its members.
+        for g in groups {
+            let ids: Vec<String> = self
+                .doc
+                .shapes
+                .iter()
+                .filter(|s| s.group.as_deref() == Some(g))
+                .map(|s| s.id.clone())
+                .collect();
+            if let Some(b) = self.doc.bounds_of(&ids) {
+                let r = self.screen_rect(&b).expand(7.0);
+                let pts = vec![
+                    r.left_top(),
+                    r.right_top(),
+                    r.right_bottom(),
+                    r.left_bottom(),
+                    r.left_top(),
+                ];
+                painter.extend(egui::Shape::dashed_line(
+                    &pts,
+                    Stroke::new(1.0, accent),
+                    6.0,
+                    4.0,
+                ));
             }
         }
         if let Some(b) = self.handle_box() {
@@ -1312,6 +1753,28 @@ impl Editor {
                     Color32::WHITE,
                     Stroke::new(1.5, accent),
                     StrokeKind::Middle,
+                );
+            }
+            if let Some(h) = self.rotate_handle() {
+                let top = egui::pos2(h.x, r.min.y);
+                painter.line_segment([top, h], Stroke::new(1.0, accent));
+                painter.circle(h, 5.0, Color32::WHITE, Stroke::new(1.5, accent));
+            }
+        }
+        // Snap lines with a cross at each end.
+        let snap = Color32::from_rgb(0xe6, 0x4b, 0x4b);
+        for (a, b) in &self.snaps {
+            let (a, b) = (self.to_screen(*a), self.to_screen(*b));
+            painter.line_segment([a, b], Stroke::new(1.0, snap));
+            for p in [a, b] {
+                let k = 2.5;
+                painter.line_segment(
+                    [p + egui::vec2(-k, -k), p + egui::vec2(k, k)],
+                    Stroke::new(1.0, snap),
+                );
+                painter.line_segment(
+                    [p + egui::vec2(-k, k), p + egui::vec2(k, -k)],
+                    Stroke::new(1.0, snap),
                 );
             }
         }
@@ -1337,6 +1800,7 @@ impl Editor {
                 StrokeKind::Middle,
             );
         }
+        self.paint_laser(ui, &painter);
         if self.doc.shapes.is_empty() && self.editing.is_none() {
             let ink = Color::Grey.rgb(look.theme);
             painter.text(
@@ -1347,6 +1811,76 @@ impl Editor {
                 Color32::from_rgb(ink[0], ink[1], ink[2]),
             );
         }
+    }
+
+    /// One layer of shapes: highlighter strokes under the rest, the rest (frames with their
+    /// children), the highlighter strokes faintly again on top.
+    fn paint_layer(&self, painter: &egui::Painter, shapes: &[&Shape], look: &Look) {
+        let erasing: &[String] = match &self.drag {
+            Drag::Erase { hits } => hits,
+            _ => &[],
+        };
+        let editing = self.editing.as_ref().map(|t| t.id.as_str());
+        let highlight = |s: &Shape| matches!(s.kind, Kind::Highlight { .. });
+        let draw = |s: &Shape, k: f32| {
+            let faded = erasing.contains(&s.id);
+            self.paint_shape(
+                painter,
+                s,
+                look.theme,
+                faded,
+                editing == Some(s.id.as_str()),
+                k,
+            );
+        };
+        for s in shapes.iter().filter(|s| highlight(s)) {
+            draw(s, board_core::svg::HIGHLIGHT_UNDER);
+        }
+        for s in shapes.iter().filter(|s| !highlight(s)) {
+            draw(s, 1.0);
+            if s.is_frame() {
+                let kids: Vec<&Shape> = self
+                    .doc
+                    .shapes
+                    .iter()
+                    .filter(|c| c.frame.as_deref() == Some(s.id.as_str()))
+                    .collect();
+                if !kids.is_empty() {
+                    let clip = self.screen_rect(&self.doc.bounds(s));
+                    let inner = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
+                    self.paint_layer(&inner, &kids, look);
+                }
+            }
+        }
+        for s in shapes.iter().filter(|s| highlight(s)) {
+            draw(s, board_core::svg::HIGHLIGHT_OVER);
+        }
+    }
+
+    fn paint_laser(&self, ui: &egui::Ui, painter: &egui::Painter) {
+        if self.laser.is_empty() {
+            return;
+        }
+        let age = self.now - self.laser_at;
+        let fade = if matches!(self.drag, Drag::Laser) || age < LASER_HOLD {
+            1.0
+        } else {
+            let t = ((age - LASER_HOLD) / LASER_FADE).clamp(0.0, 1.0);
+            1.0 - t * t
+        };
+        if fade <= 0.0 {
+            return;
+        }
+        let red = Color32::from_rgb(255, 0, 0).gamma_multiply(0.7 * fade as f32);
+        for line in &self.laser {
+            let pts: Vec<Pos2> = line.iter().map(|p| self.to_screen(*p)).collect();
+            if pts.len() == 1 {
+                painter.circle_filled(pts[0], 2.5, red);
+            } else {
+                painter.add(egui::Shape::line(pts, Stroke::new(4.0, red)));
+            }
+        }
+        ui.ctx().request_repaint();
     }
 
     fn paint_grid(&self, painter: &egui::Painter, look: &Look) {
@@ -1381,6 +1915,7 @@ impl Editor {
         painter.extend(shapes);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_shape(
         &self,
         painter: &egui::Painter,
@@ -1388,43 +1923,55 @@ impl Editor {
         theme: Theme,
         faded: bool,
         hide_text: bool,
+        k: f32,
     ) {
         let z = self.camera.zoom;
-        let alpha = if faded { 0.25 } else { 1.0 } * s.style.alpha();
+        let alpha = if faded { 0.25 } else { 1.0 } * s.style.alpha() * k;
         let c32 = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b).gamma_multiply(alpha);
         let color = c32(s.style.color.rgb(theme));
         let hand = |px: f32| FontId::new((px * z).clamp(1.0, 200.0), FontFamily::Name(HAND.into()));
+        let rot = s.rotation;
+        // A galley whose top-left is at the local point `at` of the shape, turned with it.
+        let text_at = |at: Vec2, galley: std::sync::Arc<egui::Galley>, color: Color32| {
+            let pos = self.to_screen(s.to_page(at));
+            painter.add(egui::epaint::TextShape::new(pos, galley, color).with_angle(rot));
+        };
         for prim in render::shape_prims(&self.doc, s, theme) {
-            self.paint_prim(painter, &prim, alpha);
+            self.paint_prim(painter, &prim, alpha, k == 1.0);
         }
         match &s.kind {
             Kind::Geo { rect, label, .. } => {
                 if !label.is_empty() && !hide_text {
-                    let sr = self.screen_rect(rect);
                     let g = painter.layout(
                         label.clone(),
                         hand(s.style.size.label_px()),
                         color,
-                        (sr.width() - 2.0 * LABEL_PADDING * z).max(8.0),
+                        (rect.width() * z - 2.0 * LABEL_PADDING * z).max(8.0),
                     );
-                    let pos = sr.center() - g.size() / 2.0;
-                    painter.galley(pos, g, color);
+                    let size = Vec2::new(g.size().x, g.size().y) / z;
+                    text_at(rect.center() - size / 2.0, g, color);
                 }
             }
             Kind::Note { rect, text } => {
-                let sr = self.screen_rect(rect);
-                // A paper note lifted off the canvas: two soft shadows under it.
-                for (dy, blur, a) in [(1.0, 2.0, 30.0), (4.0, 10.0, 22.0)] {
-                    painter.add(
-                        egui::epaint::RectShape::filled(
-                            sr.translate(egui::vec2(0.0, dy * z)),
-                            6.0 * z,
-                            Color32::from_rgba_unmultiplied(15, 23, 31, (a * alpha) as u8),
-                        )
-                        .with_blur_width(blur * z),
-                    );
+                let paper = c32(s.style.color.note_fill(theme));
+                if rot == 0.0 {
+                    let sr = self.screen_rect(rect);
+                    // A paper note lifted off the canvas: two soft shadows under it.
+                    for (dy, blur, a) in [(1.0, 2.0, 30.0), (4.0, 10.0, 22.0)] {
+                        painter.add(
+                            egui::epaint::RectShape::filled(
+                                sr.translate(egui::vec2(0.0, dy * z)),
+                                6.0 * z,
+                                Color32::from_rgba_unmultiplied(15, 23, 31, (a * alpha) as u8),
+                            )
+                            .with_blur_width(blur * z),
+                        );
+                    }
+                    painter.rect_filled(sr, 6.0 * z, paper);
+                } else if let Some(c) = s.corners() {
+                    let pts: Vec<Pos2> = c.iter().map(|p| self.to_screen(*p)).collect();
+                    painter.add(egui::Shape::convex_polygon(pts, paper, Stroke::NONE));
                 }
-                painter.rect_filled(sr, 6.0 * z, c32(s.style.color.note_fill(theme)));
                 if !text.is_empty() && !hide_text {
                     let ink = c32(s.style.color.note_text(theme));
                     let pad = NOTE_PADDING * z;
@@ -1432,19 +1979,28 @@ impl Editor {
                         text.clone(),
                         hand(s.style.size.label_px()),
                         ink,
-                        (sr.width() - 2.0 * pad).max(8.0),
+                        (rect.width() * z - 2.0 * pad).max(8.0),
                     );
                     job.halign = egui::Align::Center;
                     let g = painter.layout_job(job);
-                    let pos = egui::pos2(sr.center().x, sr.center().y - g.size().y / 2.0);
-                    painter.with_clip_rect(sr).galley(pos, g, ink);
+                    let h = g.size().y / z;
+                    let at = Vec2::new(rect.center().x, rect.center().y - h / 2.0);
+                    if rot == 0.0 {
+                        painter.with_clip_rect(self.screen_rect(rect)).galley(
+                            self.to_screen(at),
+                            g,
+                            ink,
+                        );
+                    } else {
+                        text_at(at, g, ink);
+                    }
                 }
             }
             Kind::Text { rect, text } => {
                 if !hide_text {
                     let g =
                         painter.layout_no_wrap(text.clone(), hand(s.style.size.font_px()), color);
-                    painter.galley(self.to_screen(rect.min), g, color);
+                    text_at(rect.min, g, color);
                 }
             }
             Kind::Arrow { label, .. } => {
@@ -1466,14 +2022,153 @@ impl Editor {
                     painter.galley(mid - g.size() / 2.0, g, color);
                 }
             }
-            Kind::Line { .. } | Kind::Pen { .. } => {}
+            Kind::Frame { name, .. } => {
+                let [fill, stroke, _, text] = board_core::style::frame_tones(theme);
+                if let Some(c) = s.corners() {
+                    let pts: Vec<Pos2> = c.iter().map(|p| self.to_screen(*p)).collect();
+                    painter.add(egui::Shape::convex_polygon(
+                        pts,
+                        c32(fill),
+                        Stroke::new(1.0, c32(stroke)),
+                    ));
+                }
+                if !hide_text && let Some(h) = self.heading_rect(s) {
+                    let label = if name.is_empty() {
+                        "Frame"
+                    } else {
+                        name.as_str()
+                    };
+                    painter.with_clip_rect(h.expand(1.0)).text(
+                        egui::pos2(h.min.x, h.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        FontId::proportional(12.0),
+                        c32(text),
+                    );
+                }
+            }
+            Kind::Image { asset, .. } => self.paint_image(painter, s, asset, alpha),
+            Kind::Line { .. } | Kind::Pen { .. } | Kind::Highlight { .. } => {}
         }
     }
 
-    fn paint_prim(&self, painter: &egui::Painter, prim: &Prim, alpha: f32) {
+    fn paint_image(&self, painter: &egui::Painter, s: &Shape, asset: &str, alpha: f32) {
+        let Some(c) = s.corners() else { return };
+        let pts: Vec<Pos2> = c.iter().map(|p| self.to_screen(*p)).collect();
+        match self.assets.get(asset) {
+            Some(Asset::Ready(tex)) => {
+                let tint = Color32::WHITE.gamma_multiply(alpha);
+                let (u0, u1) = if s.flip_x { (1.0, 0.0) } else { (0.0, 1.0) };
+                let (v0, v1) = if s.flip_y { (1.0, 0.0) } else { (0.0, 1.0) };
+                let uv = [
+                    egui::pos2(u0, v0),
+                    egui::pos2(u1, v0),
+                    egui::pos2(u1, v1),
+                    egui::pos2(u0, v1),
+                ];
+                let mut mesh = egui::Mesh::with_texture(tex.id());
+                for (p, uv) in pts.iter().zip(uv) {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: *p,
+                        uv,
+                        color: tint,
+                    });
+                }
+                mesh.add_triangle(0, 1, 2);
+                mesh.add_triangle(0, 2, 3);
+                painter.add(egui::Shape::mesh(mesh));
+            }
+            state => {
+                if state.is_none() {
+                    self.missing.borrow_mut().push(asset.to_owned());
+                }
+                let grey = Color32::from_gray(128).gamma_multiply(0.15 * alpha);
+                painter.add(egui::Shape::convex_polygon(
+                    pts.clone(),
+                    grey,
+                    Stroke::new(1.0, Color32::from_gray(128).gamma_multiply(0.5 * alpha)),
+                ));
+                let mid = pts.iter().fold(egui::Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
+                let label = if matches!(state, Some(Asset::Failed)) {
+                    "×"
+                } else {
+                    "…"
+                };
+                painter.text(
+                    mid.to_pos2(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    FontId::proportional(16.0),
+                    Color32::from_gray(128),
+                );
+            }
+        }
+    }
+
+    fn paint_prim(&self, painter: &egui::Painter, prim: &Prim, alpha: f32, smooth_edges: bool) {
         let z = self.camera.zoom;
         let c32 = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b).gamma_multiply(alpha);
         match prim {
+            Prim::Ribbon { sides, color } => {
+                let c = c32(*color);
+                let mut mesh = egui::Mesh::default();
+                let (l, r) = (&sides.left, &sides.right);
+                let n = l.len().max(r.len());
+                if n >= 2 && !l.is_empty() && !r.is_empty() {
+                    for i in 0..n {
+                        let li = i * (l.len() - 1) / (n - 1);
+                        let ri = i * (r.len() - 1) / (n - 1);
+                        mesh.colored_vertex(self.to_screen(l[li]), c);
+                        mesh.colored_vertex(self.to_screen(r[ri]), c);
+                    }
+                    for i in 0..(n - 1) as u32 {
+                        let a = 2 * i;
+                        mesh.add_triangle(a, a + 1, a + 2);
+                        mesh.add_triangle(a + 1, a + 3, a + 2);
+                    }
+                }
+                // Each cap is a fan about its centre, closed onto the sides' ends so no
+                // wedge is left open where the arc does not quite meet them.
+                let start: Vec<Vec2> = r
+                    .first()
+                    .into_iter()
+                    .chain(&sides.start_cap)
+                    .chain(l.first())
+                    .copied()
+                    .collect();
+                let end: Vec<Vec2> = l
+                    .last()
+                    .into_iter()
+                    .chain(&sides.end_cap)
+                    .chain(r.last())
+                    .copied()
+                    .collect();
+                for (cap, center) in [(start, sides.start_center), (end, sides.end_center)] {
+                    if cap.len() < 2 {
+                        continue;
+                    }
+                    let base = mesh.vertices.len() as u32;
+                    mesh.colored_vertex(self.to_screen(center), c);
+                    for p in &cap {
+                        mesh.colored_vertex(self.to_screen(*p), c);
+                    }
+                    for i in 0..(cap.len() - 1) as u32 {
+                        mesh.add_triangle(base, base + 1 + i, base + 2 + i);
+                    }
+                }
+                painter.add(egui::Shape::mesh(mesh));
+                // A hairline along each side and cap smooths the mesh's hard edges. They are
+                // drawn apart: joined, the sharp turn where a cap meets a side would make egui
+                // draw a long miter spike.
+                if smooth_edges && alpha >= 0.999 {
+                    for part in [&sides.left, &sides.right, &sides.start_cap, &sides.end_cap] {
+                        let pts: Vec<Pos2> = part.iter().map(|p| self.to_screen(*p)).collect();
+                        if pts.len() > 1 {
+                            painter.add(egui::Shape::line(pts, Stroke::new(0.75, c)));
+                        }
+                    }
+                }
+            }
             Prim::Fill { poly, color } => {
                 if poly.len() < 3 {
                     return;

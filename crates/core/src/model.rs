@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::{Rect, Vec2, distance_to_polyline, point_in_polygon, segment_polygon_hit};
 use crate::style::Style;
+use crate::transform::ratio;
 
 /// The document format this build writes; a newer one is refused instead of half-read.
 pub const FORMAT: u32 = 1;
@@ -46,8 +47,33 @@ pub struct Shape {
     pub id: String,
     #[serde(default)]
     pub style: Style,
+    /// Turn about the box's centre, in radians, for box shapes (geo, note, text, frame, image).
+    /// Lines, strokes and arrows are turned by moving their points and keep 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f32,
+    /// Mirrored inside its box (geo and image outlines).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_x: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flip_y: bool,
+    /// Locked shapes cannot be picked by a click, a brush or the eraser.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// Shapes with the same group id are picked and moved together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The frame this shape sits in: it moves with the frame and is clipped to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
     #[serde(flatten)]
     pub kind: Kind,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -79,7 +105,20 @@ pub enum Kind {
         #[serde(default)]
         label: String,
     },
+    /// A highlighter stroke: wide, translucent, drawn under and over the other shapes.
+    Highlight { points: Vec<Vec2> },
+    /// A named area; shapes dropped in it become its children.
+    Frame {
+        rect: Rect,
+        #[serde(default)]
+        name: String,
+    },
+    /// A picture stored on the server under `asset` (the SHA-256 of its bytes).
+    Image { rect: Rect, asset: String },
 }
+
+/// Longest frame name.
+pub const MAX_NAME: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,6 +194,7 @@ pub enum Error {
     EmptyId,
     NotFinite(String),
     TooFewPoints(String),
+    BadAsset(String),
 }
 
 impl fmt::Display for Error {
@@ -169,6 +209,7 @@ impl fmt::Display for Error {
             Error::EmptyId => write!(f, "a shape has an empty id"),
             Error::NotFinite(id) => write!(f, "shape {id} has a coordinate out of range"),
             Error::TooFewPoints(id) => write!(f, "shape {id} needs at least one point"),
+            Error::BadAsset(id) => write!(f, "image {id} names no valid asset"),
         }
     }
 }
@@ -176,33 +217,113 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Shape {
-    pub fn is_box(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Geo { .. } | Kind::Note { .. } | Kind::Text { .. }
-        )
+    pub fn new(id: String, style: Style, kind: Kind) -> Shape {
+        Shape {
+            id,
+            style,
+            rotation: 0.0,
+            flip_x: false,
+            flip_y: false,
+            locked: false,
+            group: None,
+            frame: None,
+            kind,
+        }
     }
 
-    /// The box of a geo, note or text shape.
+    pub fn is_box(&self) -> bool {
+        self.rect().is_some()
+    }
+
+    pub fn is_frame(&self) -> bool {
+        matches!(self.kind, Kind::Frame { .. })
+    }
+
+    /// The box of a geo, note, text, frame or image shape, before rotation.
     pub fn rect(&self) -> Option<Rect> {
         match &self.kind {
-            Kind::Geo { rect, .. } | Kind::Note { rect, .. } | Kind::Text { rect, .. } => {
-                Some(*rect)
-            }
+            Kind::Geo { rect, .. }
+            | Kind::Note { rect, .. }
+            | Kind::Text { rect, .. }
+            | Kind::Frame { rect, .. }
+            | Kind::Image { rect, .. } => Some(*rect),
             _ => None,
         }
     }
 
-    /// The closed outline of a box shape, used for hit tests and arrow binding.
-    pub fn outline(&self) -> Option<Vec<Vec2>> {
-        let r = match &self.kind {
-            Kind::Geo { geo, rect, .. } => {
-                return Some(crate::outline::geo_outline(*geo, rect));
+    fn rect_mut(&mut self) -> Option<&mut Rect> {
+        match &mut self.kind {
+            Kind::Geo { rect, .. }
+            | Kind::Note { rect, .. }
+            | Kind::Text { rect, .. }
+            | Kind::Frame { rect, .. }
+            | Kind::Image { rect, .. } => Some(rect),
+            _ => None,
+        }
+    }
+
+    /// Maps a point of the unrotated box to where it is drawn.
+    pub fn to_page(&self, p: Vec2) -> Vec2 {
+        match self.rect() {
+            Some(r) if self.rotation != 0.0 => {
+                let c = r.center();
+                c + (p - c).rotated(self.rotation)
             }
-            Kind::Note { rect, .. } | Kind::Text { rect, .. } => rect,
-            _ => return None,
+            _ => p,
+        }
+    }
+
+    /// The inverse of `to_page`.
+    pub fn to_local(&self, p: Vec2) -> Vec2 {
+        match self.rect() {
+            Some(r) if self.rotation != 0.0 => {
+                let c = r.center();
+                c + (p - c).rotated(-self.rotation)
+            }
+            _ => p,
+        }
+    }
+
+    /// The outline in the shape's own (unrotated) frame, flips applied.
+    pub fn local_outline(&self) -> Option<Vec<Vec2>> {
+        let r = self.rect()?;
+        let mut poly = match &self.kind {
+            Kind::Geo { geo, rect, .. } => crate::outline::geo_outline(*geo, rect),
+            _ => corners(&r),
         };
-        Some(corners(r))
+        self.mirror(&mut poly);
+        Some(poly)
+    }
+
+    /// Mirrors points inside the box for the shape's flips.
+    pub fn mirror(&self, pts: &mut [Vec2]) {
+        let Some(r) = self.rect() else { return };
+        for p in pts {
+            if self.flip_x {
+                p.x = r.min.x + r.max.x - p.x;
+            }
+            if self.flip_y {
+                p.y = r.min.y + r.max.y - p.y;
+            }
+        }
+    }
+
+    /// The closed outline of a box shape as drawn, used for hit tests and arrow binding.
+    pub fn outline(&self) -> Option<Vec<Vec2>> {
+        let poly = self.local_outline()?;
+        Some(poly.into_iter().map(|p| self.to_page(p)).collect())
+    }
+
+    /// The four corners of the box as drawn.
+    pub fn corners(&self) -> Option<[Vec2; 4]> {
+        let r = self.rect()?;
+        let c = corners(&r);
+        Some([
+            self.to_page(c[0]),
+            self.to_page(c[1]),
+            self.to_page(c[2]),
+            self.to_page(c[3]),
+        ])
     }
 
     /// The text the shape shows, if it can hold any.
@@ -210,6 +331,7 @@ impl Shape {
         match &self.kind {
             Kind::Geo { label, .. } | Kind::Arrow { label, .. } => Some(label),
             Kind::Note { text, .. } | Kind::Text { text, .. } => Some(text),
+            Kind::Frame { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -218,16 +340,57 @@ impl Shape {
         match &mut self.kind {
             Kind::Geo { label, .. } | Kind::Arrow { label, .. } => *label = value,
             Kind::Note { text, .. } | Kind::Text { text, .. } => *text = value,
+            Kind::Frame { name, .. } => *name = value,
             _ => {}
+        }
+    }
+
+    pub fn points(&self) -> Option<&Vec<Vec2>> {
+        match &self.kind {
+            Kind::Line { points } | Kind::Pen { points } | Kind::Highlight { points } => {
+                Some(points)
+            }
+            _ => None,
         }
     }
 
     fn points_mut(&mut self) -> Option<&mut Vec<Vec2>> {
         match &mut self.kind {
-            Kind::Line { points } | Kind::Pen { points } => Some(points),
+            Kind::Line { points } | Kind::Pen { points } | Kind::Highlight { points } => {
+                Some(points)
+            }
             _ => None,
         }
     }
+
+    /// Moves every point of the shape through `f`: the box's centre (the box keeps its size),
+    /// stroke points, free arrow ends. Bound arrow ends are left to follow their shapes.
+    pub(crate) fn map_points_pub(&mut self, f: impl Fn(Vec2) -> Vec2) {
+        self.map_points(f);
+    }
+
+    fn map_points(&mut self, f: impl Fn(Vec2) -> Vec2) {
+        if let Some(r) = self.rect_mut() {
+            let c = r.center();
+            *r = r.translate(f(c) - c);
+        }
+        if let Some(points) = self.points_mut() {
+            points.iter_mut().for_each(|p| *p = f(*p));
+        }
+        if let Kind::Arrow { start, end, .. } = &mut self.kind {
+            for e in [start, end] {
+                e.point = f(e.point);
+            }
+        }
+    }
+}
+
+/// An asset id: 64 lowercase hex digits.
+pub fn is_asset_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn corners(r: &Rect) -> Vec<Vec2> {
@@ -277,10 +440,17 @@ impl Document {
             }
             let ok = |p: Vec2| p.is_finite() && p.x.abs() <= MAX_COORD && p.y.abs() <= MAX_COORD;
             let fine = match &s.kind {
-                Kind::Geo { rect, .. } | Kind::Note { rect, .. } | Kind::Text { rect, .. } => {
+                Kind::Geo { rect, .. }
+                | Kind::Note { rect, .. }
+                | Kind::Text { rect, .. }
+                | Kind::Frame { rect, .. } => ok(rect.min) && ok(rect.max),
+                Kind::Image { rect, asset } => {
+                    if !is_asset_id(asset) {
+                        return Err(Error::BadAsset(s.id.clone()));
+                    }
                     ok(rect.min) && ok(rect.max)
                 }
-                Kind::Line { points } | Kind::Pen { points } => {
+                Kind::Line { points } | Kind::Pen { points } | Kind::Highlight { points } => {
                     if points.is_empty() {
                         return Err(Error::TooFewPoints(s.id.clone()));
                     }
@@ -291,8 +461,13 @@ impl Document {
                 }
                 Kind::Arrow { start, end, .. } => ok(start.point) && ok(end.point),
             };
-            if !fine {
+            if !fine || !s.rotation.is_finite() {
                 return Err(Error::NotFinite(s.id.clone()));
+            }
+            if let Kind::Frame { name, .. } = &s.kind
+                && name.chars().count() > MAX_NAME
+            {
+                return Err(Error::TooLarge("frame name"));
             }
             if s.text().is_some_and(|t| t.chars().count() > MAX_TEXT) {
                 return Err(Error::TooLarge("text"));
@@ -314,11 +489,7 @@ impl Document {
 
     pub fn add(&mut self, style: Style, kind: Kind) -> String {
         let id = self.new_id();
-        self.shapes.push(Shape {
-            id: id.clone(),
-            style,
-            kind,
-        });
+        self.shapes.push(Shape::new(id.clone(), style, kind));
         id
     }
 
@@ -374,15 +545,18 @@ impl Document {
     }
 
     pub fn bounds(&self, shape: &Shape) -> Rect {
+        if let Some(c) = shape.corners() {
+            return Rect::around(c).unwrap_or_default();
+        }
         match &shape.kind {
-            Kind::Geo { rect, .. } | Kind::Note { rect, .. } | Kind::Text { rect, .. } => *rect,
-            Kind::Line { points } | Kind::Pen { points } => {
-                Rect::around(points.iter().copied()).unwrap_or_default()
-            }
             Kind::Arrow { .. } => {
                 let (s, e) = self.arrow_points(shape).unwrap_or_default();
                 Rect::from_points(s, e)
             }
+            _ => shape
+                .points()
+                .and_then(|p| Rect::around(p.iter().copied()))
+                .unwrap_or_default(),
         }
     }
 
@@ -415,6 +589,13 @@ impl Document {
             Kind::Line { points } | Kind::Pen { points } => {
                 distance_to_polyline(p, points) <= reach
             }
+            Kind::Highlight { points } => {
+                distance_to_polyline(p, points) <= tolerance + s.style.size.highlight_width() / 2.0
+            }
+            // A frame is picked by its edge (and by its heading, which the editor tests).
+            Kind::Frame { .. } => s
+                .outline()
+                .is_some_and(|poly| distance_to_polyline(p, &closed(poly)) <= tolerance + 2.0),
             Kind::Arrow { .. } => {
                 let (a, b) = self.arrow_points(s).unwrap_or_default();
                 distance_to_polyline(p, &[a, b]) <= reach
@@ -433,7 +614,7 @@ impl Document {
         self.shapes
             .iter()
             .rev()
-            .filter(|s| s.is_box() && !exclude.contains(&s.id))
+            .filter(|s| s.is_box() && !s.is_frame() && !exclude.contains(&s.id))
             .find(|s| s.outline().is_some_and(|poly| point_in_polygon(p, &poly)))
             .map(|s| s.id.clone())
     }
@@ -466,6 +647,7 @@ impl Document {
 
     /// Moves shapes. An arrow moved without the shape one of its ends is bound to lets go of it.
     pub fn translate(&mut self, ids: &[String], d: Vec2) {
+        let ids = self.with_children(ids);
         let moving: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let drawn: HashMap<String, (Vec2, Vec2)> = self
             .shapes
@@ -478,25 +660,23 @@ impl Document {
             .iter_mut()
             .filter(|s| moving.contains(s.id.as_str()))
         {
-            match &mut s.kind {
-                Kind::Geo { rect, .. } | Kind::Note { rect, .. } | Kind::Text { rect, .. } => {
-                    *rect = rect.translate(d)
-                }
-                Kind::Line { points } | Kind::Pen { points } => {
-                    points.iter_mut().for_each(|p| *p += d)
-                }
-                Kind::Arrow { start, end, .. } => {
-                    let (a, b) = drawn
-                        .get(&s.id)
-                        .copied()
-                        .unwrap_or((start.point, end.point));
-                    for (e, at) in [(start, a), (end, b)] {
-                        match &e.bind {
-                            Some(t) if moving.contains(t.as_str()) => {}
-                            _ => {
-                                e.bind = None;
-                                e.point = at + d;
-                            }
+            if let Some(rect) = s.rect_mut() {
+                *rect = rect.translate(d);
+            }
+            if let Some(points) = s.points_mut() {
+                points.iter_mut().for_each(|p| *p += d);
+            }
+            if let Kind::Arrow { start, end, .. } = &mut s.kind {
+                let (a, b) = drawn
+                    .get(&s.id)
+                    .copied()
+                    .unwrap_or((start.point, end.point));
+                for (e, at) in [(start, a), (end, b)] {
+                    match &e.bind {
+                        Some(t) if moving.contains(t.as_str()) => {}
+                        _ => {
+                            e.bind = None;
+                            e.point = at + d;
                         }
                     }
                 }
@@ -513,8 +693,31 @@ impl Document {
             .iter_mut()
             .filter(|s| set.contains(s.id.as_str()))
         {
+            if s.rotation != 0.0 && s.rect().is_some() && !matches!(s.kind, Kind::Text { .. }) {
+                // A turned box: its centre follows the resize and its sides scale by the
+                // factors along the axes they lie closest to.
+                let rot = s.rotation;
+                let Some(rect) = s.rect_mut() else { continue };
+                let c = from.map_point(rect.center(), &to);
+                let (sx, sy) = (
+                    ratio(to.width(), from.width()),
+                    ratio(to.height(), from.height()),
+                );
+                let quarter = (rot / std::f32::consts::FRAC_PI_2).round() as i32;
+                let (kx, ky) = if quarter.rem_euclid(2) == 1 {
+                    (sy, sx)
+                } else {
+                    (sx, sy)
+                };
+                let size = Vec2::new((rect.width() * kx).max(1.0), (rect.height() * ky).max(1.0));
+                *rect = Rect::from_min_size(c - size / 2.0, size);
+                continue;
+            }
             match &mut s.kind {
-                Kind::Geo { rect, .. } | Kind::Note { rect, .. } => {
+                Kind::Geo { rect, .. }
+                | Kind::Note { rect, .. }
+                | Kind::Frame { rect, .. }
+                | Kind::Image { rect, .. } => {
                     let r = Rect::from_points(
                         from.map_point(rect.min, &to),
                         from.map_point(rect.max, &to),
@@ -525,10 +728,10 @@ impl Document {
                     );
                 }
                 Kind::Text { rect, .. } => {
-                    let min = from.map_point(rect.min, &to);
-                    *rect = Rect::from_min_size(min, rect.size());
+                    let c = from.map_point(rect.center(), &to);
+                    *rect = Rect::from_min_size(c - rect.size() / 2.0, rect.size());
                 }
-                Kind::Line { points } | Kind::Pen { points } => {
+                Kind::Line { points } | Kind::Pen { points } | Kind::Highlight { points } => {
                     points.iter_mut().for_each(|p| *p = from.map_point(*p, &to))
                 }
                 Kind::Arrow { start, end, .. } => {
@@ -544,6 +747,7 @@ impl Document {
 
     /// Removes shapes. Arrows bound to a removed shape stay where they were drawn, unbound.
     pub fn delete(&mut self, ids: &[String]) {
+        let ids = self.with_children(ids);
         let gone: HashSet<&str> = ids.iter().map(String::as_str).collect();
         self.settle_arrows();
         self.shapes.retain(|s| !gone.contains(s.id.as_str()));
@@ -561,6 +765,7 @@ impl Document {
     /// Copies shapes, shifted by `offset`, on top of everything. Bindings between copied shapes
     /// point at the copies; bindings to shapes left behind are dropped. Returns the new ids.
     pub fn duplicate(&mut self, ids: &[String], offset: Vec2) -> Vec<String> {
+        let ids = self.with_children(ids);
         let set: HashSet<&str> = ids.iter().map(String::as_str).collect();
         let mut copies: Vec<Shape> = self
             .shapes
@@ -580,9 +785,25 @@ impl Document {
             s.id = id;
         }
         let copied: HashSet<String> = renamed.keys().cloned().collect();
+        // Copied groups get new ids; a group with a single copied member is dropped.
+        let mut members: HashMap<String, usize> = HashMap::new();
+        for s in shapes.iter() {
+            if let Some(g) = &s.group {
+                *members.entry(g.clone()).or_default() += 1;
+            }
+        }
+        let mut regroup: HashMap<String, String> = HashMap::new();
+        for (g, n) in &members {
+            if *n >= 2 {
+                let id = self.new_group_id();
+                regroup.insert(g.clone(), id);
+            }
+        }
         let mut out = Vec::new();
         for s in shapes.iter() {
             let mut s = s.clone();
+            s.group = s.group.as_ref().and_then(|g| regroup.get(g)).cloned();
+            s.frame = s.frame.as_ref().and_then(|f| renamed.get(f)).cloned();
             if let Kind::Arrow { start, end, .. } = &mut s.kind {
                 for e in [start, end] {
                     e.bind = e
@@ -593,20 +814,7 @@ impl Document {
                         .cloned();
                 }
             }
-            match &mut s.kind {
-                Kind::Geo { rect, .. } | Kind::Note { rect, .. } | Kind::Text { rect, .. } => {
-                    *rect = rect.translate(offset)
-                }
-                Kind::Arrow { start, end, .. } => {
-                    for e in [start, end] {
-                        e.point += offset;
-                    }
-                }
-                _ => {}
-            }
-            if let Some(points) = s.points_mut() {
-                points.iter_mut().for_each(|p| *p += offset);
-            }
+            s.map_points(|p| p + offset);
             out.push(s.id.clone());
             self.shapes.push(s);
         }

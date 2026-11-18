@@ -6,6 +6,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod arrange;
+pub mod freehand;
 pub mod geom;
 pub mod model;
 pub mod outline;
@@ -13,6 +14,7 @@ pub mod render;
 pub mod sketch;
 pub mod style;
 pub mod svg;
+pub mod transform;
 
 pub use geom::{Rect, Vec2};
 pub use model::{Document, End, Error, Geo, History, Kind, Shape, StyleChange};

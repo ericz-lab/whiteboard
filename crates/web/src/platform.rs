@@ -133,6 +133,149 @@ mod imp {
         )
     }
 
+    fn blob_of(bytes: &[u8], mime: &str) -> Option<web_sys::Blob> {
+        let arr = js_sys::Uint8Array::from(bytes);
+        let parts = js_sys::Array::of1(&arr);
+        let opts = web_sys::BlobPropertyBag::new();
+        opts.set_type(mime);
+        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()
+    }
+
+    /// Opens the file chooser for one image; `done` gets its bytes and type.
+    pub fn pick_image(done: impl FnOnce(Vec<u8>, String) + 'static) {
+        let Some(doc) = window().and_then(|w| w.document()) else {
+            return;
+        };
+        let Ok(input) = doc
+            .create_element("input")
+            .map(|e| e.unchecked_into::<web_sys::HtmlInputElement>())
+        else {
+            return;
+        };
+        input.set_type("file");
+        input.set_accept("image/png,image/jpeg,image/gif,image/webp");
+        let picked = input.clone();
+        let on_change = wasm_bindgen::closure::Closure::once_into_js(move || {
+            let Some(file) = picked.files().and_then(|f| f.get(0)) else {
+                return;
+            };
+            let mime = file.type_();
+            wasm_bindgen_futures::spawn_local(async move {
+                let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
+                else {
+                    return;
+                };
+                done(js_sys::Uint8Array::new(&buf).to_vec(), mime);
+            });
+        });
+        input.set_onchange(Some(on_change.unchecked_ref()));
+        input.click();
+    }
+
+    /// Decodes an image with the browser's own decoders, down to at most `max` pixels a side.
+    pub fn decode_image(
+        bytes: Vec<u8>,
+        mime: String,
+        max: u32,
+        done: impl FnOnce(Option<(usize, usize, Vec<u8>)>) + 'static,
+    ) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let decoded = async {
+                let blob = blob_of(&bytes, &mime)?;
+                let w = window()?;
+                let promise = w.create_image_bitmap_with_blob(&blob).ok()?;
+                let bitmap: web_sys::ImageBitmap = wasm_bindgen_futures::JsFuture::from(promise)
+                    .await
+                    .ok()?
+                    .dyn_into()
+                    .ok()?;
+                let (bw, bh) = (bitmap.width().max(1), bitmap.height().max(1));
+                let k = (max as f64 / bw.max(bh) as f64).min(1.0);
+                let (cw, ch) = (
+                    ((bw as f64 * k).round() as u32).max(1),
+                    ((bh as f64 * k).round() as u32).max(1),
+                );
+                let canvas: web_sys::HtmlCanvasElement = w
+                    .document()?
+                    .create_element("canvas")
+                    .ok()?
+                    .dyn_into()
+                    .ok()?;
+                canvas.set_width(cw);
+                canvas.set_height(ch);
+                let g: web_sys::CanvasRenderingContext2d =
+                    canvas.get_context("2d").ok()??.dyn_into().ok()?;
+                g.draw_image_with_image_bitmap_and_dw_and_dh(
+                    &bitmap, 0.0, 0.0, cw as f64, ch as f64,
+                )
+                .ok()?;
+                let data = g.get_image_data(0.0, 0.0, cw as f64, ch as f64).ok()?;
+                Some((cw as usize, ch as usize, data.data().0))
+            }
+            .await;
+            done(decoded);
+        });
+    }
+
+    /// Renders an SVG to a PNG at `scale` and offers it as a download.
+    pub fn download_png(name: &str, svg: &str, width: f32, height: f32, scale: f32) {
+        let Some(w) = window() else { return };
+        let Some(doc) = w.document() else { return };
+        let Some(blob) = blob_of(svg.as_bytes(), "image/svg+xml") else {
+            return;
+        };
+        let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+            return;
+        };
+        let Ok(img) = web_sys::HtmlImageElement::new() else {
+            return;
+        };
+        let name = name.to_owned();
+        let (cw, ch) = (
+            (width * scale).round().max(1.0) as u32,
+            (height * scale).round().max(1.0) as u32,
+        );
+        let loaded = img.clone();
+        let src = url.clone();
+        let on_load = wasm_bindgen::closure::Closure::once_into_js(move || {
+            let _ = web_sys::Url::revoke_object_url(&src);
+            let Ok(canvas) = doc
+                .create_element("canvas")
+                .map(|e| e.unchecked_into::<web_sys::HtmlCanvasElement>())
+            else {
+                return;
+            };
+            canvas.set_width(cw);
+            canvas.set_height(ch);
+            let Some(g) = canvas
+                .get_context("2d")
+                .ok()
+                .flatten()
+                .and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok())
+            else {
+                return;
+            };
+            if g.draw_image_with_html_image_element_and_dw_and_dh(
+                &loaded, 0.0, 0.0, cw as f64, ch as f64,
+            )
+            .is_err()
+            {
+                return;
+            }
+            if let Ok(data_url) = canvas.to_data_url_with_type("image/png")
+                && let Ok(a) = doc
+                    .create_element("a")
+                    .map(|e| e.unchecked_into::<web_sys::HtmlAnchorElement>())
+            {
+                a.set_href(&data_url);
+                a.set_download(&name);
+                a.click();
+            }
+        });
+        img.set_onload(Some(on_load.unchecked_ref()));
+        img.set_src(&url);
+    }
+
     /// The page's own origin, for building absolute API URLs.
     pub fn base_url() -> String {
         window()
@@ -177,6 +320,16 @@ mod imp {
     pub fn base_url() -> String {
         std::env::var("WHITEBOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:9160".to_owned())
     }
+    pub fn pick_image(_: impl FnOnce(Vec<u8>, String) + 'static) {}
+    pub fn decode_image(
+        _: Vec<u8>,
+        _: String,
+        _: u32,
+        done: impl FnOnce(Option<(usize, usize, Vec<u8>)>) + 'static,
+    ) {
+        done(None);
+    }
+    pub fn download_png(_: &str, _: &str, _: f32, _: f32, _: f32) {}
 }
 
 pub use imp::*;

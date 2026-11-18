@@ -2,6 +2,7 @@
 //! hatch segments. The editor and the SVG export both draw these, so the screen and an export
 //! cannot drift apart. Text (labels, notes, text shapes) is laid out by each side itself.
 
+use crate::freehand;
 use crate::geom::{Vec2, pattern_dashes};
 use crate::model::{Document, Geo, Kind, Shape};
 use crate::outline::{curvy, geo_marks, geo_outline};
@@ -29,6 +30,54 @@ pub enum Prim {
         width: f32,
         color: [u8; 3],
     },
+    /// A filled freehand outline, kept as its two sides and caps so it can be drawn as a strip.
+    Ribbon {
+        sides: freehand::Sides,
+        color: [u8; 3],
+    },
+}
+
+impl Prim {
+    /// Moves every point of the primitive through `f`.
+    pub fn map(&mut self, f: impl Fn(Vec2) -> Vec2) {
+        match self {
+            Prim::Fill { poly, .. } => poly.iter_mut().for_each(|p| *p = f(*p)),
+            Prim::Stroke { pts, .. } => pts.iter_mut().for_each(|p| *p = f(*p)),
+            Prim::Segments { segs, .. } => segs.iter_mut().for_each(|(a, b)| {
+                *a = f(*a);
+                *b = f(*b);
+            }),
+            Prim::Ribbon { sides, .. } => {
+                for v in [
+                    &mut sides.left,
+                    &mut sides.right,
+                    &mut sides.start_cap,
+                    &mut sides.end_cap,
+                ] {
+                    v.iter_mut().for_each(|p| *p = f(*p));
+                }
+                sides.start_center = f(sides.start_center);
+                sides.end_center = f(sides.end_center);
+            }
+        }
+    }
+}
+
+/// The closed outline of a ribbon: left side, end cap, right side back, start cap.
+pub fn ribbon_outline(s: &freehand::Sides) -> Vec<Vec2> {
+    let mut out = s.left.clone();
+    out.extend(&s.end_cap);
+    out.extend(s.right.iter().rev());
+    out.extend(&s.start_cap);
+    out
+}
+
+fn ribbon(points: &[Vec2], opts: &freehand::Options, color: [u8; 3]) -> Prim {
+    let input: Vec<(Vec2, f32)> = points.iter().map(|p| (*p, 0.5)).collect();
+    Prim::Ribbon {
+        sides: freehand::sides(&input, opts),
+        color,
+    }
 }
 
 /// Width of a hatch stroke.
@@ -73,13 +122,26 @@ fn strokes(
     }
 }
 
+/// The shape's primitives as drawn on the page (rotation applied).
 pub fn shape_prims(doc: &Document, s: &Shape, theme: Theme) -> Vec<Prim> {
+    let mut prims = local_prims(doc, s, theme);
+    if s.rotation != 0.0 {
+        for p in &mut prims {
+            p.map(|v| s.to_page(v));
+        }
+    }
+    prims
+}
+
+/// The shape's primitives in its own unrotated frame; flips are already applied.
+pub fn local_prims(doc: &Document, s: &Shape, theme: Theme) -> Vec<Prim> {
     let color = s.style.color.rgb(theme);
     let width = s.style.size.stroke_width();
     let mut out = Vec::new();
     match &s.kind {
         Kind::Geo { geo, rect, .. } => {
-            let outline = geo_outline(*geo, rect);
+            let mut outline = geo_outline(*geo, rect);
+            s.mirror(&mut outline);
             let curve = curvy(*geo);
             let draw = s.style.dash == Dash::Draw;
             let body = if draw && !curve {
@@ -101,7 +163,11 @@ pub fn shape_prims(doc: &Document, s: &Shape, theme: Theme) -> Vec<Prim> {
                 });
             }
             strokes(&mut out, &outline, true, curve, s, &s.id, color);
-            for (i, mark) in geo_marks(*geo, rect).iter().enumerate() {
+            let mut marks = geo_marks(*geo, rect);
+            for m in &mut marks {
+                s.mirror(m);
+            }
+            for (i, mark) in marks.iter().enumerate() {
                 let seed = format!("{}m{i}", s.id);
                 match geo {
                     // The tick is never jittered.
@@ -150,8 +216,23 @@ pub fn shape_prims(doc: &Document, s: &Shape, theme: Theme) -> Vec<Prim> {
                 });
             }
         }
-        Kind::Pen { points } => {
+        Kind::Pen { points } if s.style.dash == Dash::Draw => {
             // A freehand stroke is a little heavier than an outline of the same size.
+            out.push(ribbon(
+                points,
+                &freehand::draw_options(width + 1.0, true),
+                color,
+            ));
+        }
+        Kind::Highlight { points } => {
+            let w = s.style.size.highlight_width();
+            out.push(ribbon(
+                points,
+                &freehand::highlight_options(w, true),
+                s.style.color.highlight(theme),
+            ));
+        }
+        Kind::Pen { points } => {
             let w = width + 1.0;
             let dash = match s.style.dash {
                 Dash::Draw | Dash::Solid => Vec::new(),
@@ -167,7 +248,7 @@ pub fn shape_prims(doc: &Document, s: &Shape, theme: Theme) -> Vec<Prim> {
                 smooth: true,
             });
         }
-        Kind::Note { .. } | Kind::Text { .. } => {}
+        Kind::Note { .. } | Kind::Text { .. } | Kind::Frame { .. } | Kind::Image { .. } => {}
     }
     out
 }

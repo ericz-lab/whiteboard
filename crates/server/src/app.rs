@@ -8,14 +8,19 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use board_core::{Document, Theme, svg};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
+use crate::image;
 use crate::store::{Store, StoreError};
+
+/// The largest image `POST /api/assets` accepts.
+pub const MAX_ASSET: usize = 10 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -52,6 +57,9 @@ pub enum ApiError {
     NotFound,
     Conflict(i64),
     BadRequest(String),
+    /// Not one of the image types the asset store keeps, or bytes that do not match the claim.
+    UnsupportedMedia,
+    TooLarge,
     Internal(String),
 }
 
@@ -78,6 +86,14 @@ impl IntoResponse for ApiError {
                 StatusCode::BAD_REQUEST,
                 json!({ "error": "invalid", "message": m }),
             ),
+            ApiError::UnsupportedMedia => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                json!({ "error": "unsupported_media_type" }),
+            ),
+            ApiError::TooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                json!({ "error": "too_large", "max": MAX_ASSET }),
+            ),
             ApiError::Internal(m) => {
                 eprintln!("internal error: {m}");
                 (
@@ -103,7 +119,14 @@ pub fn router(state: AppState, dist: PathBuf) -> Router {
         )
         .route("/boards/{id}/export.svg", get(export_svg))
         .route("/widget", get(widget))
-        .layer(DefaultBodyLimit::max(32 * 1024 * 1024));
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+        // Added after the API-wide limit, so only this route's own cap applies: a body over it
+        // is refused by the extractor (413) without being buffered in full.
+        .route(
+            "/assets",
+            post(upload_asset).layer(DefaultBodyLimit::max(MAX_ASSET)),
+        )
+        .route("/assets/{id}", get(get_asset));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api", api)
@@ -282,6 +305,84 @@ async fn widget(State(s): State<AppState>) -> Response {
     }
 }
 
+/// `POST /api/assets`: raw image bytes in, `{ id, url, width, height }` out. The id is the
+/// SHA-256 of the bytes, so uploading the same image twice stores it once (200 the second time).
+async fn upload_asset(
+    State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let body = body.map_err(|e| {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::TooLarge
+        } else {
+            ApiError::BadRequest(e.body_text())
+        }
+    })?;
+    if body.len() > MAX_ASSET {
+        return Err(ApiError::TooLarge);
+    }
+    let claimed = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(image::Kind::from_mime)
+        .ok_or(ApiError::UnsupportedMedia)?;
+    if image::Kind::sniff(&body) != Some(claimed) {
+        return Err(ApiError::UnsupportedMedia);
+    }
+    let (width, height) = image::dimensions(claimed, &body).ok_or(ApiError::UnsupportedMedia)?;
+    let id: String = Sha256::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let key = id.clone();
+    let created = s
+        .with(move |st| st.put_asset(&key, claimed.mime(), &body))
+        .await?;
+    let status = if created {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((
+        status,
+        axum::Json(json!({
+            "id": id,
+            "url": format!("api/assets/{id}"),
+            "width": width,
+            "height": height,
+        })),
+    ))
+}
+
+/// `GET /api/assets/{id}`: the stored bytes. Content-addressed, so cached for good.
+async fn get_asset(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    if id.len() != 64 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(ApiError::NotFound);
+    }
+    let (mime, bytes) = s.with(move |st| st.get_asset(&id)).await?;
+    let content_type =
+        HeaderValue::from_str(&mime).map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type),
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
 fn percent(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
@@ -332,6 +433,99 @@ mod tests {
     fn app() -> Router {
         let store = Store::open_in_memory().unwrap_or_else(|e| panic!("{e:?}"));
         router(AppState::new(store), PathBuf::from("/nonexistent"))
+    }
+
+    async fn raw(
+        app: &Router,
+        method: &str,
+        uri: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", content_type)
+            .body(Body::from(body))
+            .unwrap_or_default();
+        let res = app
+            .clone()
+            .oneshot(req)
+            .await
+            .unwrap_or_else(|e| match e {});
+        let (parts, body) = res.into_parts();
+        let bytes = body
+            .collect()
+            .await
+            .map(|b| b.to_bytes().to_vec())
+            .unwrap_or_default();
+        (parts.status, parts.headers, bytes)
+    }
+
+    fn json_of(bytes: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null)
+    }
+
+    #[tokio::test]
+    async fn asset_upload_and_fetch() {
+        let app = app();
+        let png = crate::image::tests::png(640, 480);
+        let (st, _, body) = raw(&app, "POST", "/api/assets", "image/png", png.clone()).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let created = json_of(&body);
+        let id = created["id"].as_str().unwrap_or_default().to_owned();
+        assert_eq!(id.len(), 64);
+        assert_eq!(created["url"], format!("api/assets/{id}"));
+        assert_eq!(
+            (created["width"].as_u64(), created["height"].as_u64()),
+            (Some(640), Some(480))
+        );
+
+        let (st, headers, bytes) = raw(&app, "GET", &format!("/api/assets/{id}"), "", vec![]).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(bytes, png);
+        assert_eq!(headers[header::CONTENT_TYPE], "image/png");
+        assert_eq!(
+            headers[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+
+        // Same bytes again: same id, nothing new stored.
+        let (st, _, again) = raw(&app, "POST", "/api/assets", "image/png", png).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(json_of(&again)["id"], id);
+    }
+
+    #[tokio::test]
+    async fn asset_refusals() {
+        let app = app();
+        let png = crate::image::tests::png(4, 4);
+        for (ct, body) in [
+            ("image/svg+xml", b"<svg/>".to_vec()),
+            ("text/plain", png.clone()),
+            // Claimed JPEG, PNG bytes.
+            ("image/jpeg", png.clone()),
+            ("image/png", b"not an image".to_vec()),
+        ] {
+            let (st, _, _) = raw(&app, "POST", "/api/assets", ct, body).await;
+            assert_eq!(st, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{ct}");
+        }
+
+        let mut big = png.clone();
+        big.resize(MAX_ASSET + 1, 0);
+        let (st, _, _) = raw(&app, "POST", "/api/assets", "image/png", big).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
+        // Exactly at the cap is accepted.
+        let mut max = png;
+        max.resize(MAX_ASSET, 0);
+        let (st, _, _) = raw(&app, "POST", "/api/assets", "image/png", max).await;
+        assert_eq!(st, StatusCode::CREATED);
+
+        for id in ["nope", &"A".repeat(64), &"0".repeat(63), &"0".repeat(64)] {
+            let (st, _, _) = raw(&app, "GET", &format!("/api/assets/{id}"), "", vec![]).await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "{id}");
+        }
     }
 
     #[tokio::test]

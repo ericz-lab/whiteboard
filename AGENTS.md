@@ -53,6 +53,10 @@ One-time toolchain on a machine that builds: `rustup target add wasm32-unknown-u
 | `DELETE /api/boards/:id` | `204` |
 | `GET /api/boards/:id/export.svg?theme=light\|dark&download=1` | the board as SVG, rendered by board-core |
 | `GET /api/widget` | the panel widget: recent boards |
+| `POST /api/assets` (raw image bytes) | `201 { id, url, width, height }`, `200` when already stored; `415` unless PNG/JPEG/GIF/WebP whose magic bytes match `Content-Type`; `413` over 10 MB |
+| `GET /api/assets/:id` | the image bytes with their mime, cached as immutable; `404` for an unknown or malformed id |
+
+Images are content-addressed: the id is the lowercase hex SHA-256 of the bytes, stored in the `assets` table, so the same image uploaded twice is kept once and its URL never changes (`Cache-Control: public, max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`). `url` is relative (`api/assets/<id>`) so it resolves under whatever path the page is served from; width and height come from the file header (`crates/server/src/image.rs`), not a decoder.
 
 Times are UTC RFC 3339 with `Z` (ai-space `docs/time.md`); the page shows them in the viewer's zone.
 

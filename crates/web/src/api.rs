@@ -43,6 +43,36 @@ pub enum Msg {
     },
     Deleted(Result<String, String>),
     Font(Result<Vec<u8>, String>),
+    /// A file the viewer chose or dropped, to upload and place.
+    Picked {
+        bytes: Vec<u8>,
+        mime: String,
+        at: Option<egui::Pos2>,
+    },
+    /// An upload's answer; the bytes come back too so the picture shows without a fetch.
+    Uploaded {
+        result: Result<Uploaded, String>,
+        bytes: Vec<u8>,
+        mime: String,
+        at: Option<egui::Pos2>,
+    },
+    /// A picture's bytes, fetched for a board that shows it.
+    AssetBytes {
+        id: String,
+        result: Result<(Vec<u8>, String), String>,
+    },
+    /// A picture decoded to RGBA by the browser (width, height, pixels), or not.
+    Decoded {
+        id: String,
+        image: Option<(usize, usize, Vec<u8>)>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Uploaded {
+    pub id: String,
+    pub width: f32,
+    pub height: f32,
 }
 
 pub struct Api {
@@ -86,6 +116,48 @@ impl Api {
 
     pub fn poll(&self) -> Option<Msg> {
         self.rx.try_recv().ok()
+    }
+
+    /// Posts a message from a browser callback into the app's queue.
+    pub fn poster(&self) -> impl Fn(Msg) + Clone + 'static {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        move |m| {
+            let _ = tx.send(m);
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn upload(&self, bytes: Vec<u8>, mime: String, at: Option<egui::Pos2>) {
+        let mut req = ehttp::Request::post(format!("{}/api/assets", self.base), bytes.clone());
+        req.headers.insert("Content-Type", mime.clone());
+        self.send(req, move |r| Msg::Uploaded {
+            result: body::<Uploaded>(r),
+            bytes,
+            mime,
+            at,
+        });
+    }
+
+    pub fn asset(&self, id: &str) {
+        let id = id.to_owned();
+        self.send(
+            ehttp::Request::get(format!("{}/api/assets/{id}", self.base)),
+            move |r| Msg::AssetBytes {
+                id,
+                result: match r {
+                    Ok(res) if res.ok => {
+                        let mime = res
+                            .content_type()
+                            .unwrap_or("application/octet-stream")
+                            .to_owned();
+                        Ok((res.bytes, mime))
+                    }
+                    Ok(res) => Err(format!("HTTP {}", res.status)),
+                    Err(e) => Err(e),
+                },
+            },
+        );
     }
 
     fn send(

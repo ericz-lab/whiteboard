@@ -245,10 +245,16 @@ impl WhiteboardApp {
                 }
             }
             ui.separator();
+            ui.checkbox(&mut self.editor.tool_lock, l.t("Tool lock", "工具锁定"));
             if ui
-                .checkbox(&mut self.editor.tool_lock, l.t("Tool lock", "工具锁定"))
+                .checkbox(&mut self.editor.snap_mode, l.t("Always snap", "始终吸附"))
                 .changed()
-            {}
+            {
+                platform::storage_set(
+                    "whiteboard.snap",
+                    if self.editor.snap_mode { "1" } else { "0" },
+                );
+            }
         });
         ui.menu_button(l.t("Language", "语言"), |ui| {
             if ui.radio(self.lang == Lang::En, "English").clicked() {
@@ -290,6 +296,64 @@ impl WhiteboardApp {
             !self.editor.doc.shapes.is_empty(),
         ) {
             self.editor.select_all();
+            ui.close();
+        }
+    }
+
+    /// Group, flip, rotate and lock.
+    fn transform_items(&mut self, ui: &mut egui::Ui) {
+        let l = self.lang;
+        let n = self.editor.selection.len();
+        if item(ui, l.t("Group", "编组"), "⌘ G", n >= 2) {
+            self.editor.group_selection();
+            ui.close();
+        }
+        if item(
+            ui,
+            l.t("Ungroup", "取消编组"),
+            "⇧ ⌘ G",
+            self.editor.can_ungroup(),
+        ) {
+            self.editor.ungroup_selection();
+            ui.close();
+        }
+        if item(ui, l.t("Flip horizontal", "水平翻转"), "⇧ H", n >= 1) {
+            self.editor.flip(true);
+            ui.close();
+        }
+        if item(ui, l.t("Flip vertical", "垂直翻转"), "⇧ V", n >= 1) {
+            self.editor.flip(false);
+            ui.close();
+        }
+        if item(
+            ui,
+            l.t("Rotate 90° clockwise", "顺时针旋转 90°"),
+            "",
+            n >= 1,
+        ) {
+            self.editor.rotate_by(std::f32::consts::FRAC_PI_2);
+            ui.close();
+        }
+        if item(
+            ui,
+            l.t("Rotate 90° counter-clockwise", "逆时针旋转 90°"),
+            "",
+            n >= 1,
+        ) {
+            self.editor.rotate_by(-std::f32::consts::FRAC_PI_2);
+            ui.close();
+        }
+        if item(ui, l.t("Lock / unlock", "锁定 / 解锁"), "⇧ L", n >= 1) {
+            self.editor.toggle_lock();
+            ui.close();
+        }
+        if item(
+            ui,
+            l.t("Unlock all", "全部解锁"),
+            "",
+            self.editor.any_locked(),
+        ) {
+            self.editor.unlock_all();
             ui.close();
         }
     }
@@ -377,6 +441,8 @@ impl WhiteboardApp {
         ui.add_enabled_ui(n >= 1, |ui| {
             ui.menu_button(l.t("Reorder", "排列顺序"), |ui| self.reorder_items(ui));
         });
+        ui.separator();
+        self.transform_items(ui);
     }
 
     fn zoom_items(&mut self, ui: &mut egui::Ui) {
@@ -438,6 +504,14 @@ impl WhiteboardApp {
                 "image/svg+xml",
                 &svg::export(&self.editor.doc, Theme::Dark),
             );
+            ui.close();
+        }
+        if ui.button(l.t("PNG, light", "PNG（浅色）")).clicked() {
+            self.png_export(Theme::Light);
+            ui.close();
+        }
+        if ui.button(l.t("PNG, dark", "PNG（深色）")).clicked() {
+            self.png_export(Theme::Dark);
             ui.close();
         }
         if ui.button(l.t("Copy as SVG", "复制为 SVG")).clicked() {
@@ -512,8 +586,9 @@ impl WhiteboardApp {
             Tool::Text,
             Tool::Note,
         ];
+        v.push(Tool::Asset);
         v.extend(MORE_GEOS.iter().map(|g| Tool::Geo(*g)));
-        v.push(Tool::Line);
+        v.extend([Tool::Line, Tool::Highlight, Tool::Laser, Tool::Frame]);
         v
     }
 
@@ -528,6 +603,10 @@ impl WhiteboardApp {
             Tool::Text => (Icon::Text, "Text", "文字", "T"),
             Tool::Note => (Icon::Note, "Note", "便签", "N"),
             Tool::Line => (Icon::Line, "Line", "直线", "L"),
+            Tool::Highlight => (Icon::Highlighter, "Highlight", "荧光笔", "⇧ D"),
+            Tool::Laser => (Icon::Laser, "Laser", "激光笔", "K"),
+            Tool::Frame => (Icon::Frame, "Frame", "框架", "F"),
+            Tool::Asset => (Icon::Image, "Image", "图片", "⌘ U"),
             Tool::Geo(g) => (
                 Icon::Shape(g),
                 geo_name(g, Lang::En),
@@ -542,6 +621,15 @@ impl WhiteboardApp {
             format!("{name} — {key}")
         };
         (icon, tip)
+    }
+
+    /// A tool bar click: the image entry opens the file chooser, the rest pick a tool.
+    fn use_tool(&mut self, tool: Tool) {
+        if tool == Tool::Asset {
+            self.choose_image();
+        } else {
+            self.editor.set_tool(tool);
+        }
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
@@ -587,7 +675,7 @@ impl WhiteboardApp {
                                 .on_hover_text(tip)
                                 .clicked()
                             {
-                                self.editor.set_tool(tool);
+                                self.use_tool(tool);
                             }
                         }
                         if !rest.is_empty() {
@@ -622,7 +710,7 @@ impl WhiteboardApp {
                         .on_hover_text(tip)
                         .clicked()
                     {
-                        self.editor.set_tool(*tool);
+                        self.use_tool(*tool);
                         ui.close();
                     }
                 }
@@ -772,7 +860,7 @@ impl WhiteboardApp {
         let l = self.lang;
         ui.label(RichText::new(l.t("Keyboard shortcuts", "快捷键")).strong());
         ui.add_space(4.0);
-        let rows: [(&str, &str, &str); 22] = [
+        let rows: [(&str, &str, &str); 30] = [
             ("Select", "选择", "V"),
             ("Hand", "抓手", "H / Space"),
             ("Draw", "画笔", "D"),
@@ -785,6 +873,18 @@ impl WhiteboardApp {
             ("Last shape", "上次的图形", "G"),
             ("Line", "直线", "L"),
             ("Tool lock", "工具锁定", "Q"),
+            (
+                "Highlight / laser / frame",
+                "荧光笔 / 激光笔 / 框架",
+                "⇧ D / K / F",
+            ),
+            ("Insert image", "插入图片", "⌘ U"),
+            ("Group / ungroup", "编组 / 取消编组", "⌘ G / ⇧ ⌘ G"),
+            ("Flip", "翻转", "⇧ H / ⇧ V"),
+            ("Lock", "锁定", "⇧ L"),
+            ("Duplicate while moving", "拖动时复制", "⌥ drag"),
+            ("Snap while moving", "移动时吸附", "⌘ drag"),
+            ("Rotate in 15° steps", "按 15° 旋转", "⇧ rotate"),
             ("Undo / redo", "撤销 / 重做", "⌘ Z / ⇧ ⌘ Z"),
             ("Duplicate", "创建副本", "⌘ D"),
             ("Select all", "全选", "⌘ A"),

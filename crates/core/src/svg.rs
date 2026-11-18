@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use crate::geom::{Rect, Vec2};
 use crate::model::{Document, Kind, Shape};
-use crate::render::{Prim, shape_prims};
-use crate::style::{Theme, hex};
+use crate::render::{Prim, local_prims, ribbon_outline};
+use crate::style::{Theme, frame_tones, hex};
 
 pub use crate::render::arrow_head;
 
@@ -17,13 +17,39 @@ pub const NOTE_PADDING: f32 = 16.0;
 pub const LABEL_PADDING: f32 = 16.0;
 pub const FONT_FAMILY: &str =
     "'Shantell Sans', 'LXGW WenKai', 'Kaiti SC', KaiTi, 'Segoe Print', cursive";
+/// The interface font, for frame headings.
+pub const UI_FONT: &str = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 const MARGIN: f32 = 32.0;
 
-pub fn export(doc: &Document, theme: Theme) -> String {
-    let area = doc.content_bounds().map_or_else(
+/// How an export refers to things outside the document.
+pub struct ExportOptions<'a> {
+    /// The `href` of a picture, from its asset id.
+    pub href: &'a dyn Fn(&str) -> String,
+    /// Extra CSS put in a `<style>` element (an embedded font, say).
+    pub style: &'a str,
+}
+
+/// The area an export covers.
+pub fn export_area(doc: &Document) -> Rect {
+    doc.content_bounds().map_or_else(
         || Rect::from_min_size(Vec2::ZERO, Vec2::new(100.0, 100.0)),
         |r| r.expand(MARGIN),
-    );
+    )
+}
+
+pub fn export(doc: &Document, theme: Theme) -> String {
+    export_with(
+        doc,
+        theme,
+        &ExportOptions {
+            href: &|id| format!("api/assets/{id}"),
+            style: "",
+        },
+    )
+}
+
+pub fn export_with(doc: &Document, theme: Theme, o: &ExportOptions) -> String {
+    let area = export_area(doc);
     let [r, g, b] = theme.paper();
     let mut out = String::new();
     let _ = write!(
@@ -36,6 +62,9 @@ pub fn export(doc: &Document, theme: Theme) -> String {
         num(area.width()),
         num(area.height()),
     );
+    if !o.style.is_empty() {
+        let _ = write!(out, "<style>{}</style>", o.style);
+    }
     let _ = write!(
         out,
         r##"<rect x="{}" y="{}" width="{}" height="{}" fill="#{r:02x}{g:02x}{b:02x}"/>"##,
@@ -44,18 +73,111 @@ pub fn export(doc: &Document, theme: Theme) -> String {
         num(area.width()),
         num(area.height()),
     );
-    for shape in &doc.shapes {
-        let opacity = shape.style.alpha();
-        if opacity < 1.0 {
-            let _ = write!(out, r#"<g opacity="{}">"#, num(opacity));
-            shape_svg(&mut out, doc, shape, theme);
-            out.push_str("</g>");
-        } else {
-            shape_svg(&mut out, doc, shape, theme);
+    let top: Vec<&Shape> = doc
+        .shapes
+        .iter()
+        .filter(|s| s.frame.as_deref().is_none_or(|f| doc.get(f).is_none()))
+        .collect();
+    // Highlighter strokes go under everything, and again faintly over everything.
+    highlights(&mut out, doc, &top, theme, HIGHLIGHT_UNDER, o);
+    for shape in &top {
+        if !matches!(shape.kind, Kind::Highlight { .. }) {
+            shape_with_opacity(&mut out, doc, shape, theme, 1.0, o);
         }
     }
+    highlights(&mut out, doc, &top, theme, HIGHLIGHT_OVER, o);
     out.push_str("</svg>");
     out
+}
+
+/// Opacity of the highlighter's pass under the other shapes and of its pass over them.
+pub const HIGHLIGHT_UNDER: f32 = 0.82;
+pub const HIGHLIGHT_OVER: f32 = 0.35;
+
+fn highlights(
+    out: &mut String,
+    doc: &Document,
+    shapes: &[&Shape],
+    theme: Theme,
+    alpha: f32,
+    o: &ExportOptions,
+) {
+    for s in shapes {
+        if matches!(s.kind, Kind::Highlight { .. }) {
+            shape_with_opacity(out, doc, s, theme, alpha, o);
+        }
+    }
+}
+
+fn shape_with_opacity(
+    out: &mut String,
+    doc: &Document,
+    shape: &Shape,
+    theme: Theme,
+    k: f32,
+    o: &ExportOptions,
+) {
+    let opacity = shape.style.alpha() * k;
+    if opacity < 1.0 {
+        let _ = write!(out, r#"<g opacity="{}">"#, num(opacity));
+        shape_svg(out, doc, shape, theme, o);
+        out.push_str("</g>");
+    } else {
+        shape_svg(out, doc, shape, theme, o);
+    }
+}
+
+fn frame_svg(
+    out: &mut String,
+    doc: &Document,
+    s: &Shape,
+    rect: &Rect,
+    name: &str,
+    theme: Theme,
+    o: &ExportOptions,
+) {
+    let [fill, stroke, _, text] = frame_tones(theme);
+    let rect_attrs = format!(
+        r#"x="{}" y="{}" width="{}" height="{}""#,
+        num(rect.min.x),
+        num(rect.min.y),
+        num(rect.width()),
+        num(rect.height())
+    );
+    let _ = write!(
+        out,
+        r#"<rect {rect_attrs} fill="{}" stroke="{}" stroke-width="1"/>"#,
+        hex(fill),
+        hex(stroke)
+    );
+    let clip = format!("clip-{}", s.id);
+    let _ = write!(
+        out,
+        r#"<clipPath id="{clip}"><rect {rect_attrs}/></clipPath>"#
+    );
+    let _ = write!(out, r#"<g clip-path="url(#{clip})">"#);
+    let kids: Vec<&Shape> = doc
+        .shapes
+        .iter()
+        .filter(|c| c.frame.as_deref() == Some(s.id.as_str()))
+        .collect();
+    highlights(out, doc, &kids, theme, HIGHLIGHT_UNDER, o);
+    for c in &kids {
+        if !matches!(c.kind, Kind::Highlight { .. }) {
+            shape_with_opacity(out, doc, c, theme, 1.0, o);
+        }
+    }
+    highlights(out, doc, &kids, theme, HIGHLIGHT_OVER, o);
+    out.push_str("</g>");
+    let label = if name.is_empty() { "Frame" } else { name };
+    let _ = write!(
+        out,
+        r#"<text x="{}" y="{}" font-family="{UI_FONT}" font-size="12" fill="{}">{}</text>"#,
+        num(rect.min.x),
+        num(rect.min.y - 8.0),
+        hex(text),
+        escape(label)
+    );
 }
 
 fn prim_svg(out: &mut String, prim: &Prim) {
@@ -87,6 +209,17 @@ fn prim_svg(out: &mut String, prim: &Prim) {
             let attrs = stroke_attrs(&hex(*color), *width, dash);
             let _ = write!(out, r#"<path d="{d}" fill="none" {attrs}/>"#);
         }
+        Prim::Ribbon { sides, color } => {
+            let poly = ribbon_outline(sides);
+            if poly.len() > 2 {
+                let _ = write!(
+                    out,
+                    r#"<path d="{}Z" fill="{}"/>"#,
+                    line_path(&poly),
+                    hex(*color)
+                );
+            }
+        }
         Prim::Segments { segs, width, color } => {
             if segs.is_empty() {
                 return;
@@ -105,12 +238,59 @@ fn prim_svg(out: &mut String, prim: &Prim) {
     }
 }
 
-fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
-    for prim in shape_prims(doc, s, theme) {
+fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme, o: &ExportOptions) {
+    let turned = s.rotation != 0.0 && s.rect().is_some();
+    if turned && let Some(r) = s.rect() {
+        let c = r.center();
+        let _ = write!(
+            out,
+            r#"<g transform="rotate({} {} {})">"#,
+            num(s.rotation.to_degrees()),
+            num(c.x),
+            num(c.y)
+        );
+    }
+    shape_body(out, doc, s, theme, o);
+    if turned {
+        out.push_str("</g>");
+    }
+}
+
+/// A shape in its own unrotated frame.
+fn shape_body(out: &mut String, doc: &Document, s: &Shape, theme: Theme, o: &ExportOptions) {
+    for prim in local_prims(doc, s, theme) {
         prim_svg(out, &prim);
     }
     let color = s.style.color.hex(theme);
     match &s.kind {
+        Kind::Frame { rect, name } => frame_svg(out, doc, s, rect, name, theme, o),
+        Kind::Image { rect, asset } => {
+            let c = rect.center();
+            let (sx, sy) = (
+                if s.flip_x { -1.0 } else { 1.0 },
+                if s.flip_y { -1.0 } else { 1.0 },
+            );
+            let flip = if s.flip_x || s.flip_y {
+                format!(
+                    r#" transform="translate({} {}) scale({sx} {sy}) translate({} {})""#,
+                    num(c.x),
+                    num(c.y),
+                    num(-c.x),
+                    num(-c.y)
+                )
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                out,
+                r#"<image href="{}" x="{}" y="{}" width="{}" height="{}" preserveAspectRatio="none"{flip}/>"#,
+                escape(&(o.href)(asset)),
+                num(rect.min.x),
+                num(rect.min.y),
+                num(rect.width()),
+                num(rect.height())
+            );
+        }
         Kind::Geo { rect, label, .. } => {
             if !label.is_empty() {
                 let font = s.style.size.label_px();
@@ -166,7 +346,7 @@ fn shape_svg(out: &mut String, doc: &Document, s: &Shape, theme: Theme) {
                 );
             }
         }
-        Kind::Line { .. } | Kind::Pen { .. } => {}
+        Kind::Line { .. } | Kind::Pen { .. } | Kind::Highlight { .. } => {}
     }
 }
 
@@ -372,9 +552,42 @@ fn escape(s: &str) -> String {
     out
 }
 
+/// Standard base64, for data URLs.
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(char::from(T[(n >> 18) as usize & 63]));
+        out.push(char::from(T[(n >> 12) as usize & 63]));
+        out.push(if c.len() > 1 {
+            char::from(T[(n >> 6) as usize & 63])
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            char::from(T[n as usize & 63])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
 
     #[test]
     fn numbers_are_short_and_stable() {

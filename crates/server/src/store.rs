@@ -73,7 +73,13 @@ impl Store {
                 created_at  TEXT NOT NULL,
                 updated_at  TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS boards_updated ON boards(updated_at DESC);",
+            CREATE INDEX IF NOT EXISTS boards_updated ON boards(updated_at DESC);
+            CREATE TABLE IF NOT EXISTS assets (
+                id          TEXT PRIMARY KEY,
+                mime        TEXT NOT NULL,
+                bytes       BLOB NOT NULL,
+                created_at  TEXT NOT NULL
+            );",
         )?;
         Ok(Store { conn })
     }
@@ -180,6 +186,26 @@ impl Store {
             params![next, now, id],
         )?;
         Ok((next, now))
+    }
+
+    /// Stores an image under its content hash. Returns false when the id was already stored,
+    /// in which case nothing changes.
+    pub fn put_asset(&self, id: &str, mime: &str, bytes: &[u8]) -> Result<bool, StoreError> {
+        let n = self.conn.execute(
+            "INSERT OR IGNORE INTO assets (id, mime, bytes, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![id, mime, bytes, now()],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The stored image's mime type and bytes.
+    pub fn get_asset(&self, id: &str) -> Result<(String, Vec<u8>), StoreError> {
+        self.conn
+            .query_row("SELECT mime, bytes FROM assets WHERE id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?
+            .ok_or(StoreError::NotFound)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {

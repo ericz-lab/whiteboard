@@ -27,3 +27,5 @@ Developer notes, the API and deployment are in [AGENTS.md](AGENTS.md).
 ## Credits
 
 The handwriting font is a GB2312 subset of [LXGW WenKai](https://github.com/lxgw/LxgwWenKai) (SIL Open Font License 1.1, `web/fonts/OFL-LXGWWenKai.txt`); Latin text is drawn in [Shantell Sans](https://github.com/arrowtype/shantell-sans), Informal style (OFL 1.1, `web/fonts/OFL-ShantellSans.txt`).
+
+Freehand strokes use a Rust port of [perfect-freehand](https://github.com/steveruizok/perfect-freehand) by Steve Ruiz (MIT; the notice is in `crates/core/src/freehand.rs`).

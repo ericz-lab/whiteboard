@@ -101,8 +101,47 @@ impl Color {
         }
     }
 
+    /// The highlighter ink (sRGB values of the reference palette).
+    pub fn highlight(self, theme: Theme) -> [u8; 3] {
+        let light = theme == Theme::Light;
+        rgb(match self {
+            Color::Black | Color::Yellow if light => 0xfddd00,
+            Color::Black | Color::Yellow => 0xd2b700,
+            Color::Grey if light => 0xcbe7f1,
+            Color::Grey => 0x9cb4cb,
+            Color::LightViolet if light => 0xff88ff,
+            Color::LightViolet => 0xc400c7,
+            Color::Violet if light => 0xc77cff,
+            Color::Violet => 0x9e00ee,
+            Color::Blue if light => 0x10acff,
+            Color::Blue => 0x0079d2,
+            Color::LightBlue if light => 0x00f4ff,
+            Color::LightBlue => 0x00bdc8,
+            Color::Orange if light => 0xffa500,
+            Color::Orange => 0xd07a00,
+            Color::Green if light => 0x00ffc8,
+            Color::Green => 0x009774,
+            Color::LightGreen if light => 0x65f641,
+            Color::LightGreen => 0x00a000,
+            Color::LightRed if light => 0xff7fa3,
+            Color::LightRed => 0xdb005b,
+            Color::Red if light => 0xff636e,
+            Color::Red => 0xde002c,
+            Color::White => 0xffffff,
+        })
+    }
+
     pub fn hex(self, theme: Theme) -> String {
         hex(self.rgb(theme))
+    }
+}
+
+/// A frame's look: (body fill, outline and heading stroke, heading fill, heading text). Frames
+/// use the black entry of the palette whatever their colour, as the reference does by default.
+pub fn frame_tones(theme: Theme) -> [[u8; 3]; 4] {
+    match theme {
+        Theme::Light => [rgb(0xffffff), rgb(0x717171), rgb(0xffffff), rgb(0x000000)],
+        Theme::Dark => [rgb(0x0c0c0c), rgb(0x5c5c5c), rgb(0x252525), rgb(0xf2f2f2)],
     }
 }
 
@@ -203,6 +242,15 @@ impl Size {
             Size::M => 3.5,
             Size::L => 5.0,
             Size::Xl => 10.0,
+        }
+    }
+    /// The highlighter's width: 16 × the text multiplier × 1.12.
+    pub fn highlight_width(self) -> f32 {
+        match self {
+            Size::S => 20.16,
+            Size::M => 26.88,
+            Size::L => 40.32,
+            Size::Xl => 49.28,
         }
     }
     /// A text shape's font size.

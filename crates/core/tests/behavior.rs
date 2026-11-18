@@ -182,8 +182,126 @@ fn showcase() -> Document {
             },
         );
     }
+    // A highlighter swipe across the first row of outlines.
+    d.add(
+        style(Color::Yellow),
+        Kind::Highlight {
+            points: (0..=20)
+                .map(|i| Vec2::new(560.0 + i as f32 * 30.0, 50.0 + (i as f32 * 0.7).sin() * 8.0))
+                .collect(),
+        },
+    );
+    // A frame holding a turned box and a flipped arrow shape that are grouped.
+    let frame = d.add(
+        style(Color::Black),
+        Kind::Frame {
+            rect: r(0.0, 560.0, 320.0, 740.0),
+            name: "Plan 计划".into(),
+        },
+    );
+    let turned = d.add(
+        style(Color::Blue),
+        Kind::Geo {
+            geo: Geo::Rect,
+            rect: r(30.0, 600.0, 150.0, 680.0),
+            label: "turned".into(),
+        },
+    );
+    let flipped = d.add(
+        Style {
+            fill: Fill::Solid,
+            ..style(Color::Green)
+        },
+        Kind::Geo {
+            geo: Geo::Triangle,
+            rect: r(190.0, 600.0, 290.0, 700.0),
+            label: String::new(),
+        },
+    );
+    d.rotate(std::slice::from_ref(&turned), Vec2::new(90.0, 640.0), 0.3);
+    d.flip(std::slice::from_ref(&flipped), false);
+    d.group(&[turned, flipped]);
+    d.adopt(&frame);
+    // A box sticking out of the frame is clipped by it.
+    let out = d.add(
+        style(Color::Red),
+        Kind::Geo {
+            geo: Geo::Ellipse,
+            rect: r(260.0, 690.0, 360.0, 760.0),
+            label: String::new(),
+        },
+    );
+    d.reparent(&[out]);
     d.settle_arrows();
     d
+}
+
+#[test]
+fn frame_children_move_and_go_with_it() {
+    let mut d = showcase();
+    let frame = d
+        .shapes
+        .iter()
+        .find(|s| s.is_frame())
+        .map(|s| s.id.clone())
+        .unwrap();
+    let kids: Vec<String> = d
+        .shapes
+        .iter()
+        .filter(|s| s.frame.as_deref() == Some(frame.as_str()))
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(kids.len(), 3);
+    let before = d.bounds_of(&kids).unwrap();
+    d.translate(std::slice::from_ref(&frame), Vec2::new(10.0, 0.0));
+    assert_eq!(d.bounds_of(&kids).unwrap().min.x, before.min.x + 10.0);
+    // Moving a child out of the frame takes it out.
+    d.translate(&[kids[0].clone()], Vec2::new(1000.0, 0.0));
+    d.reparent(&[kids[0].clone()]);
+    assert_eq!(d.get(&kids[0]).unwrap().frame, None);
+    d.delete(&[frame]);
+    assert!(d.get(&kids[1]).is_none());
+    assert!(d.get(&kids[0]).is_some());
+}
+
+#[test]
+fn groups_rotation_flip_and_lock() {
+    let mut d = showcase();
+    let grouped: Vec<String> = d
+        .shapes
+        .iter()
+        .filter(|s| s.group.is_some())
+        .map(|s| s.id.clone())
+        .collect();
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(d.with_groups(&grouped[..1]).len(), 2);
+    // Copies form a new group of their own.
+    let copies = d.duplicate(&grouped, Vec2::new(0.0, 300.0));
+    let g = d.get(&copies[0]).unwrap().group.clone();
+    assert!(g.is_some() && g != d.get(&grouped[0]).unwrap().group);
+    d.ungroup(&grouped[..1]);
+    assert!(grouped.iter().all(|id| d.get(id).unwrap().group.is_none()));
+
+    // A quarter turn swaps the bounds' sides; a full turn returns to zero.
+    let (mut d, ids) = three_boxes();
+    let b = d.bounds_of(&ids[..1]).unwrap();
+    d.rotate(&ids[..1], b.center(), std::f32::consts::FRAC_PI_2);
+    let t = d.bounds_of(&ids[..1]).unwrap();
+    assert!((t.width() - b.height()).abs() < 1e-3 && (t.height() - b.width()).abs() < 1e-3);
+    d.rotate(&ids[..1], b.center(), std::f32::consts::PI * 1.5);
+    assert_eq!(d.get(&ids[0]).unwrap().rotation, 0.0);
+
+    // Flipping twice is a no-op.
+    let before = d.clone();
+    d.flip(&ids, true);
+    assert!(d.get(&ids[0]).unwrap().flip_x);
+    d.flip(&ids, true);
+    assert_eq!(d, before);
+
+    d.set_locked(&ids[..1], true);
+    assert!(d.get(&ids[0]).unwrap().locked);
+    d.unlock_all();
+    assert!(!d.get(&ids[0]).unwrap().locked);
 }
 
 #[test]

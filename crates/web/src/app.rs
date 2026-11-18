@@ -4,7 +4,7 @@
 //! English with a visible 中 / EN switch, a system → light → dark theme button that survives a
 //! reload, and the panel's accent colour.
 
-use board_core::{Color, Dash, Fill, Geo, Size, StyleChange, Theme};
+use board_core::{Color, Dash, Fill, Geo, Size, StyleChange, Theme, svg};
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{
     Color32, FontData, FontDefinitions, FontFamily, Popup, Pos2, RichText, Sense, Stroke,
@@ -12,7 +12,7 @@ use egui::{
 };
 
 use crate::api::{Api, Msg, Saved, Summary};
-use crate::editor::{COLORS, DASHES, Editor, FILLS, HAND, Look, SIZES};
+use crate::editor::{Asset, COLORS, DASHES, Editor, FILLS, HAND, Look, SIZES};
 use crate::platform;
 
 mod chrome;
@@ -100,7 +100,14 @@ pub struct WhiteboardApp {
     booted: bool,
     /// The first load failed: shown instead of the spinner, retried every few seconds.
     load_failed: Option<f64>,
+    /// Pictures' bytes and types by asset id, for PNG export.
+    asset_bytes: std::collections::HashMap<String, (Vec<u8>, String)>,
+    /// A message shown at the top until the time given.
+    notice: Option<(String, f64)>,
 }
+
+/// Longest side a picture is decoded to.
+const MAX_TEXTURE: u32 = 2048;
 
 fn parse_hex(s: &str) -> Option<Color32> {
     let s = s.trim_start_matches('#');
@@ -189,7 +196,11 @@ impl WhiteboardApp {
             confirm_delete: false,
             booted: false,
             load_failed: None,
+            asset_bytes: std::collections::HashMap::new(),
+            notice: None,
         };
+        let mut app = app;
+        app.editor.snap_mode = platform::storage_get("whiteboard.snap").as_deref() == Some("1");
         app.apply_theme(&ctx);
         style(&ctx, app.accent);
         app
@@ -356,8 +367,153 @@ impl WhiteboardApp {
                     }
                 }
                 Msg::Deleted(Err(e)) => log::warn!("delete: {e}"),
+                Msg::Picked { bytes, mime, at } => self.api.upload(bytes, mime, at),
+                Msg::Uploaded {
+                    result: Ok(up),
+                    bytes,
+                    mime,
+                    at,
+                } => {
+                    self.got_asset(&up.id, bytes, mime);
+                    self.editor
+                        .insert_image(up.id, board_core::Vec2::new(up.width, up.height), at);
+                }
+                Msg::Uploaded { result: Err(e), .. } => {
+                    log::warn!("upload: {e}");
+                    self.notice = Some((
+                        self.lang
+                            .t(
+                                "That picture could not be added (PNG, JPEG, GIF or WebP, up to 10 MB).",
+                                "图片没能加上（支持 PNG、JPEG、GIF、WebP，最大 10 MB）。",
+                            )
+                            .to_owned(),
+                        now + 5.0,
+                    ));
+                }
+                Msg::AssetBytes {
+                    id,
+                    result: Ok((bytes, mime)),
+                } => self.got_asset(&id, bytes, mime),
+                Msg::AssetBytes { id, result: Err(e) } => {
+                    log::warn!("asset {id}: {e}");
+                    self.editor.assets.insert(id, Asset::Failed);
+                }
+                Msg::Decoded { id, image } => {
+                    let state = match image {
+                        Some((w, h, rgba)) if rgba.len() == w * h * 4 => {
+                            let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                            Asset::Ready(ctx.load_texture(
+                                format!("asset-{id}"),
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ))
+                        }
+                        _ => Asset::Failed,
+                    };
+                    self.editor.assets.insert(id, state);
+                }
             }
         }
+    }
+
+    /// A picture's bytes arrived: keep them for export and have the browser decode them.
+    fn got_asset(&mut self, id: &str, bytes: Vec<u8>, mime: String) {
+        self.editor.assets.insert(id.to_owned(), Asset::Loading);
+        self.asset_bytes
+            .insert(id.to_owned(), (bytes.clone(), mime.clone()));
+        let post = self.api.poster();
+        let id = id.to_owned();
+        platform::decode_image(bytes, mime, MAX_TEXTURE, move |image| {
+            post(Msg::Decoded { id, image });
+        });
+    }
+
+    /// Fetches the pictures the canvas asked for while painting.
+    fn load_missing(&mut self) {
+        let wanted: Vec<String> = self.editor.missing.borrow_mut().drain(..).collect();
+        for id in wanted {
+            if !self.editor.assets.contains_key(&id) && board_core::model::is_asset_id(&id) {
+                self.editor.assets.insert(id.clone(), Asset::Loading);
+                self.api.asset(&id);
+            }
+        }
+    }
+
+    /// Opens the file chooser; the chosen picture is uploaded and placed.
+    pub(super) fn choose_image(&mut self) {
+        let post = self.api.poster();
+        platform::pick_image(move |bytes, mime| {
+            post(Msg::Picked {
+                bytes,
+                mime,
+                at: None,
+            });
+        });
+    }
+
+    /// Pictures dropped on the window are uploaded and placed where they fell.
+    fn take_drops(&mut self, ctx: &egui::Context) {
+        let (files, at) = ctx.input(|i| (i.raw.dropped_files.clone(), i.pointer.hover_pos()));
+        for f in files {
+            let name = f.path().to_string_lossy().to_lowercase();
+            let mime = if name.ends_with(".png") {
+                "image/png"
+            } else if name.ends_with(".jpg") || name.ends_with(".jpeg") {
+                "image/jpeg"
+            } else if name.ends_with(".gif") {
+                "image/gif"
+            } else if name.ends_with(".webp") {
+                "image/webp"
+            } else {
+                continue;
+            }
+            .to_owned();
+            let post = self.api.poster();
+            #[cfg(target_arch = "wasm32")]
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(bytes) = f.bytes_async().await {
+                    post(Msg::Picked { bytes, mime, at });
+                }
+            });
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Ok(bytes) = f.bytes() {
+                post(Msg::Picked { bytes, mime, at });
+            }
+        }
+    }
+
+    /// The board as SVG with pictures inline and the drawing font embedded, for a PNG.
+    pub(super) fn png_export(&self, theme: Theme) {
+        let doc = &self.editor.doc;
+        let href = |id: &str| match self.asset_bytes.get(id) {
+            Some((bytes, mime)) => format!("data:{mime};base64,{}", svg::base64(bytes)),
+            None => String::new(),
+        };
+        let font = svg::base64(include_bytes!("../../../web/fonts/shantell-informal.ttf"));
+        let style = format!(
+            "@font-face{{font-family:'Shantell Sans';src:url(data:font/ttf;base64,{font})}}"
+        );
+        let text = svg::export_with(
+            doc,
+            theme,
+            &svg::ExportOptions {
+                href: &href,
+                style: &style,
+            },
+        );
+        let area = svg::export_area(doc);
+        let name = self
+            .current
+            .as_ref()
+            .map(|c| self.board_name(&c.name).to_owned())
+            .unwrap_or_default();
+        platform::download_png(
+            &format!("{name}.png"),
+            &text,
+            area.width(),
+            area.height(),
+            2.0,
+        );
     }
 
     /// Saves a moment after the last edit, one request at a time, and retries while offline.
@@ -712,6 +868,28 @@ impl WhiteboardApp {
         }
     }
 
+    /// A short message at the top for a few seconds.
+    fn notice_banner(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
+        let now = ui.input(|i| i.time);
+        let Some((text, until)) = self.notice.clone() else {
+            return;
+        };
+        if now > until {
+            self.notice = None;
+            return;
+        }
+        egui::Area::new(egui::Id::unique("notice"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, area.min.y + 12.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(text);
+                });
+            });
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+    }
+
     fn conflict_banner(&mut self, ui: &mut egui::Ui, area: egui::Rect) {
         if self.save != SaveState::Conflict {
             return;
@@ -807,6 +985,12 @@ impl eframe::App for WhiteboardApp {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let area = ui.max_rect();
             let canvas = self.editor.show(ui, &look);
+            self.load_missing();
+            self.take_drops(ui.ctx());
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::U)) {
+                self.choose_image();
+            }
+            self.notice_banner(ui, area);
             self.chrome(ui, area, &canvas);
             self.style_panel(ui, area);
             self.conflict_banner(ui, area);
@@ -1039,6 +1223,10 @@ enum Icon {
     Minus,
     Plus,
     Fit,
+    Highlighter,
+    Laser,
+    Frame,
+    Image,
     Help,
     Map,
 }
@@ -1288,6 +1476,50 @@ fn paint_icon(p: &egui::Painter, icon: Icon, r: egui::Rect, s: Stroke) {
                 egui::FontId::proportional(r.width() * 0.62),
                 s.color,
             );
+        }
+        Icon::Highlighter => {
+            // A chisel-tipped marker, tilted.
+            line(vec![
+                at(0.2, 0.8),
+                at(0.35, 0.95),
+                at(0.85, 0.45),
+                at(0.7, 0.3),
+                at(0.2, 0.8),
+            ]);
+            line(vec![
+                at(0.7, 0.3),
+                at(0.78, 0.12),
+                at(0.95, 0.28),
+                at(0.85, 0.45),
+            ]);
+            line(vec![at(0.1, 0.95), at(0.28, 0.95)]);
+        }
+        Icon::Laser => {
+            // A pointer dot with rays.
+            p.circle_filled(at(0.35, 0.65), r.width() * 0.1, s.color);
+            line(vec![at(0.35, 0.65), at(0.85, 0.15)]);
+            for (x, y) in [(0.62, 0.62), (0.38, 0.38)] {
+                line(vec![at(x, y), at(x + 0.12, y + 0.12)]);
+            }
+        }
+        Icon::Frame => {
+            // A hash: the reference's frame icon.
+            line(vec![at(0.3, 0.1), at(0.3, 0.9)]);
+            line(vec![at(0.7, 0.1), at(0.7, 0.9)]);
+            line(vec![at(0.1, 0.3), at(0.9, 0.3)]);
+            line(vec![at(0.1, 0.7), at(0.9, 0.7)]);
+        }
+        Icon::Image => {
+            let outer = egui::Rect::from_min_max(at(0.08, 0.15), at(0.92, 0.85));
+            p.rect_stroke(outer, 2.0, s, egui::StrokeKind::Middle);
+            p.circle_stroke(at(0.68, 0.38), r.width() * 0.08, s);
+            line(vec![
+                at(0.08, 0.75),
+                at(0.38, 0.45),
+                at(0.62, 0.7),
+                at(0.75, 0.58),
+                at(0.92, 0.75),
+            ]);
         }
         Icon::Map => {
             let outer = egui::Rect::from_min_max(at(0.08, 0.18), at(0.92, 0.82));

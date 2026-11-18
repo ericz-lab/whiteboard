@@ -58,7 +58,7 @@ Times are UTC RFC 3339 with `Z` (ai-space `docs/time.md`); the page shows them i
 ## Deployment
 
 - Host: david (`SPACE_NAME=david`), workspace `~/.ai-space`, app directory `~/.ai-space/apps/whiteboard`, supervised unit `space-whiteboard`, port 9160, health `/healthz`.
-- Channel: push `main` to the bare repository `~/.ai-space/repos/whiteboard.git` on david (remote `david` in this checkout). Its `post-receive` hook (`deploy/post-receive`) runs `space app deploy whiteboard`: checkout, `scripts/gate.sh deploy` (tests, release profile), `scripts/build.sh`, then restart. A failure keeps the running service.
+- Channel: push `main` to the bare repository `~/.ai-space/repos/whiteboard.git` on david (remote `deploy` in this checkout). Its `post-receive` hook (`deploy/post-receive`) runs `space app deploy whiteboard`: checkout, `scripts/gate.sh deploy` (tests, release profile), `scripts/build.sh`, then restart. A failure keeps the running service.
 - Public URL: the space router gives `https://whiteboard.<SPACE_DOMAIN>/`; the manifest's `url` is a path, so it is right on every machine.
 - Build artifacts on the host (`target/`, release profile and wasm only) take about 1.5 GB; david's root disk is watched by space-ops, so do not add a debug-profile build there.
 

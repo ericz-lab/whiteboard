@@ -67,4 +67,5 @@ Times are UTC RFC 3339 with `Z` (ai-space `docs/time.md`); the page shows them i
 - eframe 0.37's `App` has `ui(&mut self, ui, frame)`, not `update(ctx, frame)`; panels are `egui::Panel::top/left/bottom(..).show(ui, ..)`.
 - egui has no system fonts in the browser. Without the WenKai subset every CJK glyph is a box; the app holds the page (spinner, at most 8 s) until the font arrives when the language is Chinese. Characters outside GB2312 still show as boxes.
 - `Emulation.setDeviceMetricsOverride` with a lower device scale than the window halves egui's UI in screenshots; it is the emulation, not the app.
+- ehttp sends fetches with `credentials: omit` by default, unlike the browser's `fetch`. Behind Cloudflare Access (in front of the space router) every API call then lands on the login page and fails; `api.rs` sets `SameOrigin` on every request. A local run has no access proxy and does not show this.
 - The wasm-bindgen CLI must match the crate version exactly, or the generated JS does not load the module.

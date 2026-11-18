@@ -18,6 +18,7 @@ use crate::platform;
 const FONT_PATH: &str = "fonts/wenkai-subset.ttf";
 const SAVE_DELAY: f64 = 0.6;
 const RETRY_DELAY: f64 = 3.0;
+const LOAD_RETRY: f64 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -91,6 +92,8 @@ pub struct WhiteboardApp {
     rename: String,
     confirm_delete: bool,
     booted: bool,
+    /// The first load failed: shown instead of the spinner, retried every few seconds.
+    load_failed: Option<f64>,
 }
 
 fn parse_hex(s: &str) -> Option<Color32> {
@@ -169,6 +172,7 @@ impl WhiteboardApp {
             rename: String::new(),
             confirm_delete: false,
             booted: false,
+            load_failed: None,
         };
         app.apply_theme(&ctx);
         style(&ctx, app.accent);
@@ -256,8 +260,12 @@ impl WhiteboardApp {
                 Msg::Boards(Err(e)) => {
                     log::warn!("boards: {e}");
                     self.save = SaveState::Offline;
+                    if self.current.is_none() {
+                        self.load_failed = Some(now);
+                    }
                 }
                 Msg::Opened(Ok(board)) => {
+                    self.load_failed = None;
                     platform::set_hash_board(&board.id);
                     let keep = self.opening == Opening::KeepMine
                         && self.current.as_ref().is_some_and(|c| c.id == board.id);
@@ -287,6 +295,10 @@ impl WhiteboardApp {
                 Msg::Opened(Err(e)) => {
                     log::warn!("open: {e}");
                     self.save = SaveState::Offline;
+                    if self.current.is_none() {
+                        self.booted = false;
+                        self.load_failed = Some(now);
+                    }
                 }
                 Msg::Saved {
                     id,
@@ -935,6 +947,30 @@ impl eframe::App for WhiteboardApp {
         let waiting_font = matches!(self.font, FontState::Loading)
             && self.lang == Lang::Zh
             && now - self.started < 8.0;
+        if let (Some(at), None) = (self.load_failed, &self.current) {
+            let l = self.lang;
+            let mut retry = now - at > LOAD_RETRY;
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(ui.available_height() / 2.0 - 40.0);
+                    ui.label(l.t(
+                        "Cannot reach the whiteboard server. Retrying…",
+                        "连不上白板服务，正在重试…",
+                    ));
+                    ui.add_space(8.0);
+                    if ui.button(l.t("Retry now", "立即重试")).clicked() {
+                        retry = true;
+                    }
+                });
+            });
+            if retry {
+                self.load_failed = Some(now);
+                self.booted = false;
+                self.api.list();
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+            return;
+        }
         if waiting_font || self.current.is_none() {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {

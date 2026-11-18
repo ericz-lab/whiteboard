@@ -93,6 +93,11 @@ impl Api {
         req: ehttp::Request,
         map: impl 'static + Send + FnOnce(ehttp::Result<ehttp::Response>) -> Msg,
     ) {
+        // ehttp omits cookies unless told otherwise, unlike the browser's own fetch. Behind an
+        // access proxy (Cloudflare Access in front of the space router) every call without the
+        // session cookie is redirected to a login page and fails.
+        #[cfg(target_arch = "wasm32")]
+        let req = req.with_credentials(ehttp::Credentials::SameOrigin);
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         ehttp::fetch(req, move |res| {

@@ -1,0 +1,29 @@
+[package]
+name = "board-web"
+description = "The whiteboard editor: egui on a canvas, compiled to wasm."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+board-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+egui = "0.37"
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+ehttp = "0.7"
+log = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Location", "Storage", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "MediaQueryList", "DomStringMap", "History"] }
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+[lints]
+workspace = true

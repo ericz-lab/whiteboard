@@ -1,0 +1,39 @@
+spec: 1
+name: whiteboard
+title: Whiteboard
+description: An infinite canvas for sketches, diagrams and sticky notes, with arrows that follow their shapes; written in Rust.
+icon: icon.svg
+url: /?lang={lang}&accent={accent}
+status: active
+i18n:
+  zh:
+    title: 白板
+    description: 无限画布，画草图、流程图、贴便签，箭头跟着图形走；用 Rust 写成。
+    widgets:
+      recent: { title: 白板 · 最近 }
+
+# A Rust binary: the deploy below builds bin/whiteboard-server and dist/ (the wasm editor).
+service:
+  command: bin/whiteboard-server
+  port: 9160
+  health: /healthz
+
+widgets:
+  - name: recent
+    title: Whiteboard · Recent
+    kind: items
+    source: /api/widget
+    link: /
+    size: 2x1
+    refresh: 1m
+
+storage:
+  database: sqlite
+
+# `space app deploy` runs these after checkout; a failure keeps the running service
+# (ai-space docs/app-spec.md#deploy). No Bun here: install is empty, the check runs the Rust
+# tests in the release profile the build reuses, the build swaps bin/ and dist/ in at the end.
+deploy:
+  install: []
+  check: [scripts/gate.sh deploy]
+  build: [scripts/build.sh]

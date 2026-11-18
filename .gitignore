@@ -1,0 +1,10 @@
+/target
+/dist
+/dist.new
+/dist.old
+/bin
+/data
+.env
+space.env
+*.db
+*.db-*

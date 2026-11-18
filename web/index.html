@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <title>Whiteboard</title>
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <!-- Theme, language and the panel's accent before the first paint (ai-space docs/app-spec.md#app-pages).
+         The editor reads <html lang> and data-theme when it starts and keeps them in step afterwards. -->
+    <script>
+      (function () {
+        var d = document.documentElement, q = new URLSearchParams(location.search);
+        var get = function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } };
+        var set = function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} };
+        var t = q.get("theme") || get("whiteboard.theme");
+        if (t === "light" || t === "dark") d.dataset.theme = t;
+        var l = q.get("lang") || get("whiteboard.lang") ||
+          ((navigator.languages || [navigator.language]).find(function (x) { return /^(zh|en)/i.test(x); }) || "en");
+        if (q.get("lang")) set("whiteboard.lang", /^zh/i.test(l) ? "zh" : "en");
+        d.lang = /^zh/i.test(l) ? "zh-CN" : "en";
+        var a = q.get("accent");
+        if (a && /^[0-9a-f]{6}\.[0-9a-f]{6}$/i.test(a)) set("space.accent", a);
+        document.title = /^zh/.test(d.lang) ? "白板" : "Whiteboard";
+      })();
+    </script>
+    <style>
+      :root { --paper: #f6f6f5; --ink: #1d1d1f; --weak: #86868b; color-scheme: light dark; }
+      @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --paper: #141416; --ink: #ececee; --weak: #9a9aa0; } }
+      :root[data-theme="dark"] { --paper: #141416; --ink: #ececee; --weak: #9a9aa0; }
+      html, body { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; background: var(--paper); color: var(--ink); }
+      body { overscroll-behavior: none; touch-action: none; font: 14px/1.4 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+      /* Full-bleed: the canvas is the window, edge to edge, nothing framing it. */
+      #board { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      #boot { position: fixed; inset: 0; display: grid; place-items: center; color: var(--weak); pointer-events: none; }
+      #boot.gone { display: none; }
+    </style>
+    <!-- Time in use for the panel (docs/usage.md) and the space's feedback button (docs/feedback.md);
+         both are 404s outside ai-space and leave the page unchanged. -->
+    <script>(function(){var s=document.createElement("script");s.src="/_space/usage.js";s.defer=true;document.head.appendChild(s)})()</script>
+    <script>(function(){var s=document.createElement("script");s.src="/_space/feedback.js";s.defer=true;document.head.appendChild(s)})()</script>
+  </head>
+  <body>
+    <canvas id="board"></canvas>
+    <div id="boot"></div>
+    <script>
+      (function () {
+        var zh = /^zh/.test(document.documentElement.lang);
+        document.getElementById("boot").textContent = zh ? "正在打开白板…" : "Opening the whiteboard…";
+      })();
+    </script>
+    <script type="module">
+      import init, { start } from "./whiteboard.js?v=__BUILD__";
+      const boot = document.getElementById("boot");
+      try {
+        await init({ module_or_path: "./whiteboard_bg.wasm?v=__BUILD__" });
+        await start("board");
+        boot.classList.add("gone");
+      } catch (e) {
+        console.error(e);
+        boot.textContent = /^zh/.test(document.documentElement.lang)
+          ? "白板没能启动：这个浏览器需要支持 WebGL。"
+          : "The whiteboard could not start: this browser needs WebGL.";
+      }
+    </script>
+  </body>
+</html>

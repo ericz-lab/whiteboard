@@ -1,0 +1,245 @@
+{
+  "format": 1,
+  "next_id": 10,
+  "shapes": [
+    {
+      "id": "s1",
+      "style": {
+        "color": "blue",
+        "fill": "semi",
+        "size": "m",
+        "dash": "solid"
+      },
+      "type": "geo",
+      "geo": "rect",
+      "rect": {
+        "min": {
+          "x": 0.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 160.0,
+          "y": 90.0
+        }
+      },
+      "label": "需求 Ideas"
+    },
+    {
+      "id": "s2",
+      "style": {
+        "color": "green",
+        "fill": "solid",
+        "size": "m",
+        "dash": "solid"
+      },
+      "type": "geo",
+      "geo": "ellipse",
+      "rect": {
+        "min": {
+          "x": 320.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": 480.0,
+          "y": 90.0
+        }
+      },
+      "label": "Ship"
+    },
+    {
+      "id": "s3",
+      "style": {
+        "color": "violet",
+        "fill": "none",
+        "size": "m",
+        "dash": "dashed"
+      },
+      "type": "geo",
+      "geo": "diamond",
+      "rect": {
+        "min": {
+          "x": 160.0,
+          "y": 180.0
+        },
+        "max": {
+          "x": 320.0,
+          "y": 280.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s4",
+      "style": {
+        "color": "red",
+        "fill": "none",
+        "size": "m",
+        "dash": "solid"
+      },
+      "type": "geo",
+      "geo": "triangle",
+      "rect": {
+        "min": {
+          "x": 380.0,
+          "y": 180.0
+        },
+        "max": {
+          "x": 460.0,
+          "y": 260.0
+        }
+      },
+      "label": ""
+    },
+    {
+      "id": "s5",
+      "style": {
+        "color": "ink",
+        "fill": "none",
+        "size": "m",
+        "dash": "solid"
+      },
+      "type": "arrow",
+      "start": {
+        "point": {
+          "x": 166.0,
+          "y": 45.0
+        },
+        "bind": "s1"
+      },
+      "end": {
+        "point": {
+          "x": 314.0,
+          "y": 45.0
+        },
+        "bind": "s2"
+      },
+      "label": "next"
+    },
+    {
+      "id": "s6",
+      "style": {
+        "color": "yellow",
+        "fill": "none",
+        "size": "m",
+        "dash": "solid"
+      },
+      "type": "note",
+      "rect": {
+        "min": {
+          "x": -220.0,
+          "y": 0.0
+        },
+        "max": {
+          "x": -20.0,
+          "y": 200.0
+        }
+      },
+      "text": "记得：先画草图，再写代码。Sketch first."
+    },
+    {
+      "id": "s7",
+      "style": {
+        "color": "ink",
+        "fill": "none",
+        "size": "l",
+        "dash": "solid"
+      },
+      "type": "text",
+      "rect": {
+        "min": {
+          "x": 0.0,
+          "y": 320.0
+        },
+        "max": {
+          "x": 200.0,
+          "y": 360.0
+        }
+      },
+      "text": "白板 <whiteboard> & co"
+    },
+    {
+      "id": "s8",
+      "style": {
+        "color": "orange",
+        "fill": "none",
+        "size": "m",
+        "dash": "dotted"
+      },
+      "type": "line",
+      "points": [
+        {
+          "x": 0.0,
+          "y": 400.0
+        },
+        {
+          "x": 120.0,
+          "y": 440.0
+        },
+        {
+          "x": 240.0,
+          "y": 400.0
+        }
+      ]
+    },
+    {
+      "id": "s9",
+      "style": {
+        "color": "grey",
+        "fill": "none",
+        "size": "xl",
+        "dash": "solid"
+      },
+      "type": "pen",
+      "points": [
+        {
+          "x": 300.0,
+          "y": 420.0
+        },
+        {
+          "x": 312.0,
+          "y": 434.09988
+        },
+        {
+          "x": 324.0,
+          "y": 437.52927
+        },
+        {
+          "x": 336.0,
+          "y": 427.69284
+        },
+        {
+          "x": 348.0,
+          "y": 412.03464
+        },
+        {
+          "x": 360.0,
+          "y": 402.40445
+        },
+        {
+          "x": 372.0,
+          "y": 406.09024
+        },
+        {
+          "x": 384.0,
+          "y": 420.30264
+        },
+        {
+          "x": 396.0,
+          "y": 434.286
+        },
+        {
+          "x": 408.0,
+          "y": 437.458
+        },
+        {
+          "x": 420.0,
+          "y": 427.41812
+        },
+        {
+          "x": 432.0,
+          "y": 411.76437
+        }
+      ]
+    }
+  ]
+}

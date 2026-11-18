@@ -15,7 +15,9 @@ use crate::api::{Api, Msg, Saved, Summary};
 use crate::editor::{COLORS, DASHES, Editor, FILLS, HAND, Look, SIZES, Tool};
 use crate::platform;
 
-const FONT_PATH: &str = "fonts/wenkai-subset.ttf";
+/// Must match the preload link in web/index.html, query included, or the font downloads twice.
+/// Bump `v` when the font file changes: the server caches versioned URLs for a year.
+const FONT_PATH: &str = "fonts/wenkai-subset.ttf?v=1";
 const SAVE_DELAY: f64 = 0.6;
 const RETRY_DELAY: f64 = 3.0;
 const LOAD_RETRY: f64 = 5.0;

@@ -23,6 +23,11 @@
         document.title = /^zh/.test(d.lang) ? "白板" : "Whiteboard";
       })();
     </script>
+    <!-- Fetch the editor and the CJK font together, before the module script asks for them; the
+         URLs must match what whiteboard.js and FONT_PATH (crates/web/src/app.rs) request. -->
+    <link rel="modulepreload" href="./whiteboard.js?v=__BUILD__" />
+    <link rel="preload" href="./whiteboard_bg.wasm?v=__BUILD__" as="fetch" type="application/wasm" crossorigin />
+    <link rel="preload" href="./fonts/wenkai-subset.ttf?v=1" as="fetch" crossorigin />
     <style>
       :root { --paper: #f6f6f5; --ink: #1d1d1f; --weak: #86868b; color-scheme: light dark; }
       @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --paper: #141416; --ink: #ececee; --weak: #9a9aa0; } }

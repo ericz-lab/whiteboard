@@ -17,11 +17,11 @@ fi
 rustup target list --installed | grep -qx wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
 
 cargo build --release --locked -p board-server
-cargo build --release --locked -p board-web --lib --target wasm32-unknown-unknown
+cargo build --profile wasm-release --locked -p board-web --lib --target wasm32-unknown-unknown
 
 rm -rf dist.new && mkdir -p dist.new/fonts
 wasm-bindgen --target web --no-typescript --out-dir dist.new --out-name whiteboard \
-  target/wasm32-unknown-unknown/release/board_web.wasm
+  target/wasm32-unknown-unknown/wasm-release/board_web.wasm
 if command -v wasm-opt >/dev/null; then
   wasm-opt -O2 --enable-bulk-memory --enable-nontrapping-float-to-int \
     dist.new/whiteboard_bg.wasm -o dist.new/whiteboard_bg.wasm

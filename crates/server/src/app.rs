@@ -14,7 +14,6 @@ use serde::Deserialize;
 use serde_json::json;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
-use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::store::{Store, StoreError};
 
@@ -109,12 +108,30 @@ pub fn router(state: AppState, dist: PathBuf) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .nest("/api", api)
         .fallback_service(static_files)
-        .layer(SetResponseHeaderLayer::if_not_present(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-cache"),
-        ))
+        .layer(axum::middleware::from_fn(cache_control))
         .layer(CompressionLayer::new())
         .with_state(state)
+}
+
+/// Versioned URLs (`?v=<content stamp>`, written by scripts/build.sh) never change, so browsers
+/// keep them for a year and a repeat visit loads the editor without asking the server again.
+/// Everything else, the page and the API included, is revalidated on every use.
+async fn cache_control(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let versioned = req
+        .uri()
+        .query()
+        .is_some_and(|q| q.split('&').any(|p| p.starts_with("v=")));
+    let mut res = next.run(req).await;
+    if !res.headers().contains_key(header::CACHE_CONTROL) {
+        let value = if versioned && res.status().is_success() {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    }
+    res
 }
 
 async fn list_boards(State(s): State<AppState>) -> Result<impl IntoResponse, ApiError> {

@@ -21,6 +21,14 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
+# The editor is downloaded on every first visit. Measured on egui 0.37: opt-level 3 with fat LTO and
+# one codegen unit gives the smallest wasm (4.8 MB, 1.28 MB brotli); "s" and "z" are larger here.
+[profile.wasm-release]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+
 [profile.release]
 opt-level = 3
 lto = "thin"

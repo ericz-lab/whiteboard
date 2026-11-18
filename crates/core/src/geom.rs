@@ -241,38 +241,45 @@ pub fn ellipse_polygon(rect: &Rect, n: usize) -> Vec<Vec2> {
         .collect()
 }
 
-/// Hatching for a closed polygon: diagonal segments (rising to the right) `spacing` apart,
-/// clipped to the polygon. Deterministic, so the editor and the SVG export draw the same lines.
-pub fn hatch(poly: &[Vec2], spacing: f32) -> Vec<(Vec2, Vec2)> {
-    let n = poly.len();
-    if n < 3 || spacing <= 0.0 {
+/// The pattern fill's hatch inside a polygon: an 8 × 8 tile repeated over the canvas (aligned
+/// to the origin, so neighbouring shapes line up), each tile holding three short strokes at
+/// 45°, kept where both ends fall inside. Deterministic, shared by the editor and the export.
+pub fn pattern_dashes(poly: &[Vec2]) -> Vec<(Vec2, Vec2)> {
+    if poly.len() < 3 {
         return Vec::new();
     }
-    let s = std::f32::consts::FRAC_1_SQRT_2;
-    let normal = Vec2::new(s, s);
-    let along = Vec2::new(s, -s);
-    let dot = |p: Vec2, d: Vec2| p.x * d.x + p.y * d.y;
-    let (lo, hi) = poly.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
-        let d = dot(*p, normal);
-        (lo.min(d), hi.max(d))
-    });
+    let (lo, hi) = poly.iter().fold(
+        (Vec2::new(f32::MAX, f32::MAX), Vec2::new(f32::MIN, f32::MIN)),
+        |(lo, hi), p| {
+            (
+                Vec2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                Vec2::new(hi.x.max(p.x), hi.y.max(p.y)),
+            )
+        },
+    );
+    const TILE: f32 = 8.0;
+    let t = TILE / 12.0;
+    let strokes = [
+        (Vec2::new(t, 3.0 * t), Vec2::new(3.0 * t, t)),
+        (Vec2::new(5.0 * t, 7.0 * t), Vec2::new(7.0 * t, 5.0 * t)),
+        (Vec2::new(9.0 * t, 11.0 * t), Vec2::new(11.0 * t, 9.0 * t)),
+    ];
     let mut out = Vec::new();
-    let mut k = (lo / spacing).floor() * spacing + spacing / 2.0;
-    while k < hi {
-        let mut cuts: Vec<Vec2> = Vec::new();
-        for i in 0..n {
-            let (a, b) = (poly[i], poly[(i + 1) % n]);
-            let (da, db) = (dot(a, normal) - k, dot(b, normal) - k);
-            if (da < 0.0) != (db < 0.0) {
-                let t = da / (da - db);
-                cuts.push(a + (b - a) * t);
+    let (x0, y0) = ((lo.x / TILE).floor() as i64, (lo.y / TILE).floor() as i64);
+    let (x1, y1) = ((hi.x / TILE).ceil() as i64, (hi.y / TILE).ceil() as i64);
+    if (x1 - x0) * (y1 - y0) > 200_000 {
+        return out;
+    }
+    for ty in y0..y1 {
+        for tx in x0..x1 {
+            let o = Vec2::new(tx as f32 * TILE, ty as f32 * TILE);
+            for (a, b) in strokes {
+                let (a, b) = (o + a, o + b);
+                if point_in_polygon(a, poly) && point_in_polygon(b, poly) {
+                    out.push((a, b));
+                }
             }
         }
-        cuts.sort_by(|p, q| dot(*p, along).total_cmp(&dot(*q, along)));
-        for pair in cuts.chunks_exact(2) {
-            out.push((pair[0], pair[1]));
-        }
-        k += spacing;
     }
     out
 }
@@ -282,71 +289,6 @@ pub fn seed(id: &str) -> u64 {
     id.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
-}
-
-fn noise(seed: u64, i: u64) -> f32 {
-    // splitmix64 of (seed, i), mapped to -1..1.
-    let mut z = seed.wrapping_add(i.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^= z >> 31;
-    (z >> 40) as f32 / (1u64 << 23) as f32 - 1.0
-}
-
-/// A path redrawn by hand: resampled about every 14 units and pushed sideways by a smooth,
-/// repeatable amount up to `amp`. Corners stay samples, so shapes keep their corners. A closed
-/// path comes back closed (last point equals the first).
-pub fn wobble(points: &[Vec2], closed: bool, seed: u64, amp: f32) -> Vec<Vec2> {
-    let mut path: Vec<Vec2> = points.to_vec();
-    if closed && let Some(f) = points.first() {
-        path.push(*f);
-    }
-    if path.len() < 2 {
-        return path;
-    }
-    const STEP: f32 = 14.0;
-    let mut samples: Vec<(Vec2, Vec2)> = Vec::new(); // point, unit normal
-    for w in path.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let d = b - a;
-        let len = d.length();
-        if len <= f32::EPSILON {
-            continue;
-        }
-        let normal = Vec2::new(-d.y / len, d.x / len);
-        let n = (len / STEP).ceil().max(1.0) as usize;
-        for j in 0..n {
-            samples.push((a + d * (j as f32 / n as f32), normal));
-        }
-    }
-    if let Some(last) = path.last() {
-        let normal = samples.last().map_or(Vec2::ZERO, |s| s.1);
-        samples.push((*last, normal));
-    }
-    let count = samples.len();
-    let raw: Vec<f32> = (0..count as u64).map(|i| noise(seed, i)).collect();
-    let at = |i: usize| -> f32 {
-        if closed {
-            raw[i % (count - 1)]
-        } else {
-            raw[i.min(count - 1)]
-        }
-    };
-    samples
-        .iter()
-        .enumerate()
-        .map(|(i, (p, normal))| {
-            let prev = if i == 0 {
-                if closed { at(count - 2) } else { at(0) }
-            } else {
-                at(i - 1)
-            };
-            let smooth = (prev + 2.0 * at(i) + at(i + 1)) / 4.0;
-            let end = !closed && (i == 0 || i + 1 == count);
-            let k = if end { 0.3 } else { 1.0 };
-            *p + *normal * (smooth * amp * k)
-        })
-        .collect()
 }
 
 /// Triangles covering a simple polygon (ear clipping), as index triples into `poly`. Concave

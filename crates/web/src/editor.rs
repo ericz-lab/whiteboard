@@ -4,7 +4,8 @@
 //! when the drag began (`before`) on every frame, so rounding never accumulates and the finished
 //! drag is one undo step.
 
-use board_core::svg::{LINE_HEIGHT, NOTE_ALPHA, NOTE_PADDING, arrow_head};
+use board_core::render::{self, Prim};
+use board_core::svg::{LABEL_PADDING, LINE_HEIGHT, NOTE_PADDING};
 use board_core::{
     Color, Dash, Document, End, Fill, Geo, History, Kind, Rect, Shape, Size, Style, StyleChange,
     Theme, Vec2,
@@ -1293,111 +1294,21 @@ impl Editor {
     ) {
         let z = self.camera.zoom;
         let alpha = if faded { 0.25 } else { 1.0 } * s.style.alpha();
-        let [r, g, b] = s.style.color.rgb(theme);
-        let color = Color32::from_rgb(r, g, b).gamma_multiply(alpha);
-        let world_width = s.style.size.stroke_width();
-        let width = (world_width * z).max(0.75);
-        let stroke = Stroke::new(width, color);
-        let fill = s
-            .style
-            .fill
-            .rgb(s.style.color, theme)
-            .map_or(Color32::TRANSPARENT, |[fr, fg, fb]| {
-                Color32::from_rgb(fr, fg, fb).gamma_multiply(alpha)
-            });
-        let amp = s.style.dash.wobble(world_width);
-        let seed = board_core::geom::seed(&s.id);
-        // A path in canvas units on screen, redrawn by hand when the dash is "draw".
-        let path = |pts: &[board_core::Vec2], closed: bool| -> (Vec<Pos2>, Dash) {
-            match amp {
-                Some(a) => (
-                    board_core::geom::wobble(pts, closed, seed, a)
-                        .iter()
-                        .map(|p| self.to_screen(*p))
-                        .collect(),
-                    Dash::Solid,
-                ),
-                None => {
-                    let mut v: Vec<Pos2> = pts.iter().map(|p| self.to_screen(*p)).collect();
-                    if closed && let Some(f) = v.first().copied() {
-                        v.push(f);
-                    }
-                    (v, s.style.dash)
-                }
-            }
-        };
-        let font = |size: Size| {
-            FontId::new(
-                (size.font_px() * z).clamp(1.0, 200.0),
-                FontFamily::Name(HAND.into()),
-            )
-        };
-
+        let c32 = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b).gamma_multiply(alpha);
+        let color = c32(s.style.color.rgb(theme));
+        let hand = |px: f32| FontId::new((px * z).clamp(1.0, 200.0), FontFamily::Name(HAND.into()));
+        for prim in render::shape_prims(&self.doc, s, theme) {
+            self.paint_prim(painter, &prim, alpha);
+        }
         match &s.kind {
-            Kind::Geo { geo, rect, label } => {
-                let sr = self.screen_rect(rect);
-                let poly = s.outline().unwrap_or_default();
-                // Fill, hatching, outline.
-                match geo {
-                    Geo::Rect => {
-                        painter.rect_filled(sr, 6.0 * z, fill);
-                    }
-                    Geo::Ellipse => {
-                        painter.add(egui::Shape::ellipse_filled(
-                            sr.center(),
-                            sr.size() / 2.0,
-                            fill,
-                        ));
-                    }
-                    _ if fill != Color32::TRANSPARENT => {
-                        let mut mesh = egui::Mesh::default();
-                        for p in &poly {
-                            mesh.colored_vertex(self.to_screen(*p), fill);
-                        }
-                        for [a, b, c] in board_core::geom::triangulate(&poly) {
-                            mesh.add_triangle(a as u32, b as u32, c as u32);
-                        }
-                        painter.add(egui::Shape::mesh(mesh));
-                    }
-                    _ => {}
-                }
-                if let Some(gap) = s.style.fill.hatch_spacing() {
-                    let [hr, hg, hb] = board_core::style::mix(theme.paper(), [r, g, b], 0.75);
-                    let hs = Stroke::new(
-                        ((world_width * 0.5).clamp(1.0, 2.0) * z).max(0.5),
-                        Color32::from_rgb(hr, hg, hb).gamma_multiply(alpha),
-                    );
-                    for (a, b) in board_core::geom::hatch(&poly, gap) {
-                        painter.line_segment([self.to_screen(a), self.to_screen(b)], hs);
-                    }
-                }
-                let plain = amp.is_none() && s.style.dash == Dash::Solid;
-                match geo {
-                    Geo::Rect if plain => {
-                        painter.rect_stroke(sr, 6.0 * z, stroke, StrokeKind::Middle);
-                    }
-                    Geo::Ellipse if plain => {
-                        painter.add(egui::Shape::ellipse_stroke(
-                            sr.center(),
-                            sr.size() / 2.0,
-                            stroke,
-                        ));
-                    }
-                    _ => {
-                        let (pts, dash) = path(&poly, true);
-                        self.outline(painter, pts, false, stroke, dash);
-                    }
-                }
-                for mark in board_core::outline::geo_marks(*geo, rect) {
-                    let (pts, dash) = path(&mark, false);
-                    self.outline(painter, pts, false, stroke, dash);
-                }
+            Kind::Geo { rect, label, .. } => {
                 if !label.is_empty() && !hide_text {
+                    let sr = self.screen_rect(rect);
                     let g = painter.layout(
                         label.clone(),
-                        font(s.style.size),
+                        hand(s.style.size.label_px()),
                         color,
-                        (sr.width() - 16.0 * z).max(8.0),
+                        (sr.width() - 2.0 * LABEL_PADDING * z).max(8.0),
                     );
                     let pos = sr.center() - g.size() / 2.0;
                     painter.galley(pos, g, color);
@@ -1405,100 +1316,124 @@ impl Editor {
             }
             Kind::Note { rect, text } => {
                 let sr = self.screen_rect(rect);
-                let tint =
-                    Color32::from_rgba_unmultiplied(r, g, b, (NOTE_ALPHA * 255.0 * alpha) as u8);
-                let shadow = Color32::from_rgba_unmultiplied(0, 0, 0, (18.0 * alpha) as u8);
-                painter.rect_filled(sr.translate(egui::vec2(0.0, 2.0 * z)), 4.0 * z, shadow);
-                let [pr, pg, pb] = theme.paper();
-                painter.rect_filled(
-                    sr,
-                    4.0 * z,
-                    Color32::from_rgb(pr, pg, pb).gamma_multiply(alpha),
-                );
-                painter.rect_filled(sr, 4.0 * z, tint);
+                // A paper note lifted off the canvas: two soft shadows under it.
+                for (dy, blur, a) in [(1.0, 2.0, 30.0), (4.0, 10.0, 22.0)] {
+                    painter.add(
+                        egui::epaint::RectShape::filled(
+                            sr.translate(egui::vec2(0.0, dy * z)),
+                            6.0 * z,
+                            Color32::from_rgba_unmultiplied(15, 23, 31, (a * alpha) as u8),
+                        )
+                        .with_blur_width(blur * z),
+                    );
+                }
+                painter.rect_filled(sr, 6.0 * z, c32(s.style.color.note_fill(theme)));
                 if !text.is_empty() && !hide_text {
-                    let [ir, ig, ib] = Color::Black.rgb(theme);
-                    let ink = Color32::from_rgb(ir, ig, ib).gamma_multiply(alpha);
+                    let ink = c32(s.style.color.note_text(theme));
                     let pad = NOTE_PADDING * z;
-                    let g = painter.layout(
+                    let mut job = egui::text::LayoutJob::simple(
                         text.clone(),
-                        font(s.style.size),
+                        hand(s.style.size.label_px()),
                         ink,
                         (sr.width() - 2.0 * pad).max(8.0),
                     );
-                    painter
-                        .with_clip_rect(sr)
-                        .galley(sr.min + egui::vec2(pad, pad), g, ink);
+                    job.halign = egui::Align::Center;
+                    let g = painter.layout_job(job);
+                    let pos = egui::pos2(sr.center().x, sr.center().y - g.size().y / 2.0);
+                    painter.with_clip_rect(sr).galley(pos, g, ink);
                 }
             }
             Kind::Text { rect, text } => {
                 if !hide_text {
-                    let g = painter.layout_no_wrap(text.clone(), font(s.style.size), color);
+                    let g =
+                        painter.layout_no_wrap(text.clone(), hand(s.style.size.font_px()), color);
                     painter.galley(self.to_screen(rect.min), g, color);
                 }
             }
-            Kind::Line { points } => {
-                let (pts, dash) = path(points, false);
-                self.outline(painter, pts, false, stroke, dash);
-            }
-            Kind::Pen { points } => {
-                let pts: Vec<Pos2> = points.iter().map(|p| self.to_screen(*p)).collect();
-                if pts.len() == 1 {
-                    painter.circle_filled(pts[0], width / 2.0, color);
-                } else {
-                    self.outline(painter, pts, false, stroke, s.style.dash);
-                }
-            }
             Kind::Arrow { label, .. } => {
-                let Some((a, b)) = self.doc.arrow_points(s) else {
-                    return;
-                };
-                let (pts, dash) = path(&[a, b], false);
-                self.outline(painter, pts, false, stroke, dash);
-                if let Some((l, r)) = arrow_head(a, b, s.style.size.stroke_width()) {
-                    let pts = vec![self.to_screen(l), self.to_screen(b), self.to_screen(r)];
-                    painter.add(egui::Shape::line(pts, stroke));
-                }
-                if !label.is_empty() && !hide_text {
-                    let g = painter.layout(label.clone(), font(s.style.size), color, 240.0 * z);
+                if !label.is_empty()
+                    && !hide_text
+                    && let Some((a, b)) = self.doc.arrow_points(s)
+                {
+                    let g = painter.layout(
+                        label.clone(),
+                        hand(s.style.size.arrow_label_px()),
+                        color,
+                        240.0 * z,
+                    );
                     let mid = self.to_screen((a + b) / 2.0);
                     let box_ =
-                        egui::Rect::from_center_size(mid, g.size() + egui::vec2(8.0, 4.0) * z);
+                        egui::Rect::from_center_size(mid, g.size() + egui::vec2(8.5, 4.0) * z);
                     let [pr, pg, pb] = theme.paper();
                     painter.rect_filled(box_, 3.0 * z, Color32::from_rgb(pr, pg, pb));
                     painter.galley(mid - g.size() / 2.0, g, color);
                 }
             }
+            Kind::Line { .. } | Kind::Pen { .. } => {}
         }
     }
 
-    fn outline(
-        &self,
-        painter: &egui::Painter,
-        mut pts: Vec<Pos2>,
-        closed: bool,
-        stroke: Stroke,
-        dash: Dash,
-    ) {
-        if closed && let Some(f) = pts.first().copied() {
-            pts.push(f);
-        }
-        match dash {
-            Dash::Solid | Dash::Draw => {
-                painter.add(egui::Shape::line(pts, stroke));
+    fn paint_prim(&self, painter: &egui::Painter, prim: &Prim, alpha: f32) {
+        let z = self.camera.zoom;
+        let c32 = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b).gamma_multiply(alpha);
+        match prim {
+            Prim::Fill { poly, color } => {
+                if poly.len() < 3 {
+                    return;
+                }
+                let fill = c32(*color);
+                let mut mesh = egui::Mesh::default();
+                for p in poly {
+                    mesh.colored_vertex(self.to_screen(*p), fill);
+                }
+                for [a, b, c] in board_core::geom::triangulate(poly) {
+                    mesh.add_triangle(a as u32, b as u32, c as u32);
+                }
+                painter.add(egui::Shape::mesh(mesh));
             }
-            Dash::Dashed => {
-                let w = stroke.width;
-                painter.extend(egui::Shape::dashed_line(&pts, stroke, w * 4.0, w * 3.0));
+            Prim::Stroke {
+                pts,
+                closed,
+                width,
+                color,
+                dash,
+                ..
+            } => {
+                let mut sp: Vec<Pos2> = pts.iter().map(|p| self.to_screen(*p)).collect();
+                if *closed && let Some(f) = sp.first().copied() {
+                    sp.push(f);
+                }
+                let w = (width * z).max(0.75);
+                let color = c32(*color);
+                if sp.len() == 1 {
+                    painter.circle_filled(sp[0], w / 2.0, color);
+                    return;
+                }
+                let stroke = Stroke::new(w, color);
+                match dash.as_slice() {
+                    [d, g] if *d < width * 0.2 => {
+                        painter.extend(egui::Shape::dotted_line(&sp, color, (d + g) * z, w / 2.0));
+                    }
+                    [d, g] => {
+                        painter.extend(egui::Shape::dashed_line(&sp, stroke, d * z, g * z));
+                    }
+                    _ => {
+                        painter.add(egui::Shape::line(sp, stroke));
+                        // Round the ends, as the reference's strokes have round caps.
+                        if let (Some(a), Some(b)) = (pts.first(), pts.last())
+                            && !*closed
+                        {
+                            painter.circle_filled(self.to_screen(*a), w / 2.0, color);
+                            painter.circle_filled(self.to_screen(*b), w / 2.0, color);
+                        }
+                    }
+                }
             }
-            Dash::Dotted => {
-                let w = stroke.width;
-                painter.extend(egui::Shape::dotted_line(
-                    &pts,
-                    stroke.color,
-                    w * 2.6,
-                    w / 2.0,
-                ));
+            Prim::Segments { segs, width, color } => {
+                let stroke = Stroke::new((width * z).max(0.5), c32(*color));
+                for (a, b) in segs {
+                    painter.line_segment([self.to_screen(*a), self.to_screen(*b)], stroke);
+                }
             }
         }
     }
@@ -1514,12 +1449,14 @@ impl Editor {
             return;
         };
         let z = self.camera.zoom;
-        let font = FontId::new(
-            (shape.style.size.font_px() * z).clamp(1.0, 200.0),
-            FontFamily::Name(HAND.into()),
-        );
+        let px = match shape.kind {
+            Kind::Text { .. } => shape.style.size.font_px(),
+            Kind::Arrow { .. } => shape.style.size.arrow_label_px(),
+            _ => shape.style.size.label_px(),
+        };
+        let font = FontId::new((px * z).clamp(1.0, 200.0), FontFamily::Name(HAND.into()));
         let [r, g, b] = match shape.kind {
-            Kind::Note { .. } => Color::Black.rgb(look.theme),
+            Kind::Note { .. } => shape.style.color.note_text(look.theme),
             _ => shape.style.color.rgb(look.theme),
         };
         let color = Color32::from_rgb(r, g, b);
@@ -1532,16 +1469,19 @@ impl Editor {
             ),
             Kind::Note { rect, .. } => {
                 let sr = self.screen_rect(rect);
-                let pad = NOTE_PADDING * z;
+                let w = (sr.width() - 2.0 * NOTE_PADDING * z).max(40.0);
                 (
-                    sr.min + egui::vec2(pad, pad),
-                    (sr.width() - 2.0 * pad).max(40.0),
-                    egui::Align2::LEFT_TOP,
+                    egui::pos2(
+                        sr.center().x - w / 2.0,
+                        sr.center().y - font.size * LINE_HEIGHT / 2.0,
+                    ),
+                    w,
+                    egui::Align2::CENTER_TOP,
                 )
             }
             Kind::Geo { rect, .. } => {
                 let sr = self.screen_rect(rect);
-                let w = (sr.width() - 16.0 * z).max(60.0);
+                let w = (sr.width() - 2.0 * LABEL_PADDING * z).max(60.0);
                 (
                     egui::pos2(
                         sr.center().x - w / 2.0,

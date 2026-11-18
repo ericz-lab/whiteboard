@@ -7,6 +7,11 @@ use std::f32::consts::{PI, TAU};
 use crate::geom::{Rect, Vec2, ellipse_polygon};
 use crate::model::Geo;
 
+/// Shapes whose outline is a curve: drawn with a smooth wobble, never corner-rounded.
+pub fn curvy(geo: Geo) -> bool {
+    matches!(geo, Geo::Ellipse | Geo::Oval | Geo::Cloud | Geo::Heart)
+}
+
 pub fn geo_outline(geo: Geo, r: &Rect) -> Vec<Vec2> {
     let (x0, y0, w, h) = (r.min.x, r.min.y, r.width(), r.height());
     let at = |u: f32, v: f32| Vec2::new(x0 + u * w, y0 + v * h);
@@ -42,15 +47,15 @@ pub fn geo_outline(geo: Geo, r: &Rect) -> Vec<Vec2> {
                 .collect()
         }
         Geo::Rhombus => {
-            let o = (w.min(h) * 0.33).min(w / 2.0) / w.max(1e-3);
+            let o = (w.min(h) * 0.38).min(w / 2.0) / w.max(1e-3);
             vec![at(o, 0.0), at(1.0, 0.0), at(1.0 - o, 1.0), at(0.0, 1.0)]
         }
         Geo::Rhombus2 => {
-            let o = (w.min(h) * 0.33).min(w / 2.0) / w.max(1e-3);
+            let o = (w.min(h) * 0.38).min(w / 2.0) / w.max(1e-3);
             vec![at(0.0, 0.0), at(1.0 - o, 0.0), at(1.0, 1.0), at(o, 1.0)]
         }
         Geo::Trapezoid => {
-            let o = (w.min(h) * 0.33).min(w / 2.0) / w.max(1e-3);
+            let o = (w.min(h) * 0.38).min(w / 2.0) / w.max(1e-3);
             vec![at(o, 0.0), at(1.0 - o, 0.0), at(1.0, 1.0), at(0.0, 1.0)]
         }
         Geo::Oval => stadium(r),
@@ -67,11 +72,11 @@ pub fn geo_marks(geo: Geo, r: &Rect) -> Vec<Vec<Vec2>> {
     match geo {
         Geo::XBox => vec![vec![r.min, r.max], vec![at(1.0, 0.0), at(0.0, 1.0)]],
         Geo::CheckBox => {
-            // A tick in a square of the box's smaller side, centred.
-            let s = w.min(h);
+            // A tick in a centred square of 0.82 × the smaller side.
+            let s = w.min(h) * 0.82;
             let c = r.center();
             let p = |u: f32, v: f32| Vec2::new(c.x + (u - 0.5) * s, c.y + (v - 0.5) * s);
-            vec![vec![p(0.25, 0.52), p(0.45, 0.7), p(0.75, 0.3)]]
+            vec![vec![p(0.25, 0.52), p(0.45, 0.82), p(0.82, 0.22)]]
         }
         _ => Vec::new(),
     }
@@ -143,15 +148,16 @@ fn block_arrow(geo: Geo, r: &Rect) -> Vec<Vec2> {
         Geo::ArrowUp | Geo::ArrowDown => (r.height(), r.width()),
         _ => (r.width(), r.height()),
     };
-    let head = (thick * 0.5).min(len * 0.6) / len.max(1e-3);
+    // Head length min(w, h) × 0.38; the shaft is inset 16 % of the thickness on each side.
+    let head = (len.min(thick) * 0.38).min(len) / len.max(1e-3);
     let unit = [
-        (0.0, 0.25),
-        (1.0 - head, 0.25),
+        (0.0, 0.16),
+        (1.0 - head, 0.16),
         (1.0 - head, 0.0),
         (1.0, 0.5),
         (1.0 - head, 1.0),
-        (1.0 - head, 0.75),
-        (0.0, 0.75),
+        (1.0 - head, 0.84),
+        (0.0, 0.84),
     ];
     let turned: Vec<(f32, f32)> = unit
         .iter()

@@ -8,6 +8,8 @@
 pub mod geom;
 pub mod model;
 pub mod outline;
+pub mod render;
+pub mod sketch;
 pub mod style;
 pub mod svg;
 

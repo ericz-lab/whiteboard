@@ -42,42 +42,72 @@ impl Color {
         Color::White,
     ];
 
+    /// The colour's tones for a theme: (solid = stroke and "fill", semi = light tint, pattern =
+    /// hatch ink, note fill). Values from the reference palette (docs/reference-spec.md 1.6, 1.7).
+    fn tones(self, theme: Theme) -> [u32; 4] {
+        let light = theme == Theme::Light;
+        match self {
+            Color::Black if light => [0x1d1d1d, 0xe8e8e8, 0x494949, 0xfce19c],
+            Color::Black => [0xf2f2f2, 0x2c3036, 0x989898, 0x2c2c2c],
+            Color::Grey if light => [0x9fa8b2, 0xeceef0, 0xbcc3c9, 0xc0cad3],
+            Color::Grey => [0x9398b0, 0x33373c, 0x7c8187, 0x56595f],
+            Color::LightViolet if light => [0xe085f4, 0xf5eafa, 0xe9acf8, 0xdfb0f9],
+            Color::LightViolet => [0xe599f7, 0x383442, 0x9770a9, 0x762f8e],
+            Color::Violet if light => [0xae3ec9, 0xecdcf2, 0xbd63d3, 0xdb91fd],
+            Color::Violet => [0xae3ec9, 0x342938, 0x763a8b, 0x5f1c70],
+            Color::Blue if light => [0x4465e9, 0xdce1f8, 0x6681ee, 0x8aa3ff],
+            Color::Blue => [0x4f72fc, 0x262d40, 0x3a4b9e, 0x2a3f98],
+            Color::LightBlue if light => [0x4ba1f1, 0xddedfa, 0x6fbbf8, 0x9bc4fd],
+            Color::LightBlue => [0x4dabf7, 0x2a3642, 0x4d7aa9, 0x1f5495],
+            Color::Yellow if light => [0xf1ac4b, 0xf9f0e6, 0xfecb92, 0xfed49a],
+            Color::Yellow => [0xffc034, 0x3b352b, 0xfecb92, 0x8a5e1c],
+            Color::Orange if light => [0xe16919, 0xf8e2d4, 0xf78438, 0xfaa475],
+            Color::Orange => [0xf76707, 0x3b2e27, 0x9f552d, 0x7c3905],
+            Color::Green if light => [0x099268, 0xd3e9e3, 0x39a785, 0x6fc896],
+            Color::Green => [0x099268, 0x253231, 0x366a53, 0x014429],
+            Color::LightGreen if light => [0x4cb05e, 0xdbf0e0, 0x65cb78, 0x98d08a],
+            Color::LightGreen => [0x40c057, 0x2a3830, 0x4e874e, 0x21581d],
+            Color::LightRed if light => [0xf87777, 0xf4dadb, 0xfe9e9e, 0xf7a5a1],
+            Color::LightRed => [0xff8787, 0x3c2b2b, 0xa56767, 0x7a3333],
+            Color::Red if light => [0xe03131, 0xf4dadb, 0xe55959, 0xfc8282],
+            Color::Red => [0xe03131, 0x382726, 0x8f3734, 0x7e201f],
+            Color::White if light => [0xffffff, 0xf5f5f5, 0xf9f9f9, 0xffffff],
+            Color::White => [0xf3f3f3, 0xf5f5f5, 0xf9f9f9, 0xeaeaea],
+        }
+    }
+
     /// The stroke colour for a theme, as RGB.
     pub fn rgb(self, theme: Theme) -> [u8; 3] {
-        let light = theme == Theme::Light;
-        let hex: u32 = match self {
-            Color::Black if light => 0x1d1d1d,
-            Color::Black => 0xf2f2f2,
-            Color::Grey if light => 0x9fa8b2,
-            Color::Grey => 0x9398b0,
-            Color::LightViolet if light => 0xe085f4,
-            Color::LightViolet => 0xe599f7,
-            Color::Violet if light => 0xae3ec9,
-            Color::Violet => 0xc77cff,
-            Color::Blue if light => 0x4465e9,
-            Color::Blue => 0x4f72fc,
-            Color::LightBlue if light => 0x4ba1f1,
-            Color::LightBlue => 0x5fb3f8,
-            Color::Yellow if light => 0xf1ac4b,
-            Color::Yellow => 0xffc034,
-            Color::Orange if light => 0xe16919,
-            Color::Orange => 0xf76707,
-            Color::Green if light => 0x099268,
-            Color::Green => 0x2f9e77,
-            Color::LightGreen if light => 0x4cb05e,
-            Color::LightGreen => 0x40c057,
-            Color::LightRed if light => 0xf87777,
-            Color::LightRed => 0xff8787,
-            Color::Red if light => 0xe03131,
-            Color::Red => 0xfa5252,
-            Color::White => 0xffffff,
-        };
-        [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
+        rgb(self.tones(theme)[0])
+    }
+    /// The light tint ("solid" fill).
+    pub fn semi(self, theme: Theme) -> [u8; 3] {
+        rgb(self.tones(theme)[1])
+    }
+    /// The ink of the hatch pattern.
+    pub fn pattern(self, theme: Theme) -> [u8; 3] {
+        rgb(self.tones(theme)[2])
+    }
+    /// A sticky note's paper.
+    pub fn note_fill(self, theme: Theme) -> [u8; 3] {
+        rgb(self.tones(theme)[3])
+    }
+    /// Text on a sticky note of this colour.
+    pub fn note_text(self, theme: Theme) -> [u8; 3] {
+        match (theme, self) {
+            (Theme::Light, _) => [0, 0, 0],
+            (Theme::Dark, Color::White) => rgb(0x1d1d1d),
+            (Theme::Dark, _) => rgb(0xf2f2f2),
+        }
     }
 
     pub fn hex(self, theme: Theme) -> String {
         hex(self.rgb(theme))
     }
+}
+
+fn rgb(hex: u32) -> [u8; 3] {
+    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
 }
 
 pub fn hex([r, g, b]: [u8; 3]) -> String {
@@ -97,11 +127,18 @@ pub enum Theme {
 }
 
 impl Theme {
-    /// The paper the drawing sits on.
+    /// The canvas behind the drawing.
     pub fn paper(self) -> [u8; 3] {
         match self {
-            Theme::Light => [0xfb, 0xfb, 0xfa],
-            Theme::Dark => [0x1b, 0x1b, 0x1e],
+            Theme::Light => [0xf9, 0xfa, 0xfb],
+            Theme::Dark => [0x10, 0x10, 0x11],
+        }
+    }
+    /// The near-paper "solid" of the theme: the semi fill, and the ground under a pattern.
+    pub fn solid(self) -> [u8; 3] {
+        match self {
+            Theme::Light => [0xfc, 0xff, 0xfe],
+            Theme::Dark => [0x01, 0x04, 0x03],
         }
     }
 }
@@ -131,22 +168,19 @@ impl Fill {
         Fill::Fill,
     ];
 
-    /// The opaque fill colour for a stroke colour, or `None` for no fill.
+    /// The opaque fill colour for a stroke colour, or `None` for no fill. A pattern fill is the
+    /// theme's solid with the hatch ([`crate::geom::pattern_dashes`]) drawn over it.
     pub fn rgb(self, color: Color, theme: Theme) -> Option<[u8; 3]> {
-        let paper = theme.paper();
-        let c = color.rgb(theme);
-        let tint = if theme == Theme::Light { 0.2 } else { 0.28 };
         match self {
             Fill::None => None,
-            Fill::Semi => Some(paper),
-            Fill::Solid | Fill::Pattern => Some(mix(paper, c, tint)),
-            Fill::Fill => Some(mix(paper, c, 0.85)),
+            Fill::Semi | Fill::Pattern => Some(theme.solid()),
+            Fill::Solid => Some(color.semi(theme)),
+            Fill::Fill => Some(color.rgb(theme)),
         }
     }
 
-    /// Distance between hatch lines, in canvas units; `None` without hatching.
-    pub fn hatch_spacing(self) -> Option<f32> {
-        (self == Fill::Pattern).then_some(8.0)
+    pub fn hatched(self) -> bool {
+        self == Fill::Pattern
     }
 }
 
@@ -165,18 +199,37 @@ impl Size {
 
     pub fn stroke_width(self) -> f32 {
         match self {
-            Size::S => 1.5,
-            Size::M => 2.5,
-            Size::L => 4.0,
-            Size::Xl => 7.0,
+            Size::S => 2.0,
+            Size::M => 3.5,
+            Size::L => 5.0,
+            Size::Xl => 10.0,
         }
     }
+    /// A text shape's font size.
     pub fn font_px(self) -> f32 {
         match self {
-            Size::S => 16.0,
-            Size::M => 22.0,
-            Size::L => 30.0,
+            Size::S => 18.0,
+            Size::M => 24.0,
+            Size::L => 36.0,
             Size::Xl => 44.0,
+        }
+    }
+    /// A geo shape's or note's label.
+    pub fn label_px(self) -> f32 {
+        match self {
+            Size::S => 18.0,
+            Size::M => 22.0,
+            Size::L => 26.0,
+            Size::Xl => 32.0,
+        }
+    }
+    /// An arrow's label.
+    pub fn arrow_label_px(self) -> f32 {
+        match self {
+            Size::S => 18.0,
+            Size::M => 20.0,
+            Size::L => 24.0,
+            Size::Xl => 28.0,
         }
     }
 }
@@ -196,20 +249,19 @@ impl Dash {
     /// In the order of the style panel.
     pub const ALL: [Dash; 4] = [Dash::Draw, Dash::Dashed, Dash::Dotted, Dash::Solid];
 
-    /// Dash and gap lengths for a stroke width; empty for a continuous line.
+    /// Dash and gap lengths for a stroke width; empty for a continuous line. (An approximation
+    /// of the reference's per-edge "perfect" dashes: dash 2 × width, dot every 2 × width.)
     pub fn pattern(self, width: f32) -> Vec<f32> {
         match self {
             Dash::Draw | Dash::Solid => vec![],
-            Dash::Dashed => vec![width * 4.0, width * 3.0],
-            Dash::Dotted => vec![width * 0.1, width * 2.5],
+            Dash::Dashed => vec![width * 2.0, width * 2.0],
+            Dash::Dotted => vec![width * 0.01, width * 2.0],
         }
     }
-
-    /// How far a hand-drawn line strays from its path, for a stroke width.
-    pub fn wobble(self, width: f32) -> Option<f32> {
-        (self == Dash::Draw).then(|| (0.9 + width * 0.25).min(2.6))
-    }
 }
+
+/// Opacity steps of the style panel's slider, in percent.
+pub const OPACITY_STEPS: [u8; 5] = [10, 25, 50, 75, 100];
 
 /// Opacity in percent, 10 to 100.
 pub const MIN_OPACITY: u8 = 10;

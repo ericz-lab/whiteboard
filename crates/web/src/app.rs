@@ -133,15 +133,24 @@ fn accent() -> (Color32, Color32) {
 impl WhiteboardApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> WhiteboardApp {
         let ctx = cc.egui_ctx.clone();
+        // The drawing font: Shantell Sans, Informal (OFL), Latin only and built in so drawings
+        // never flash in another face. CJK falls through to LXGW WenKai once it has loaded.
         let mut fonts = FontDefinitions::default();
-        let proportional = fonts
-            .families
-            .get(&FontFamily::Proportional)
-            .cloned()
-            .unwrap_or_default();
-        fonts
-            .families
-            .insert(FontFamily::Name(HAND.into()), proportional);
+        fonts.font_data.insert(
+            "shantell".into(),
+            std::sync::Arc::new(FontData::from_static(include_bytes!(
+                "../../../web/fonts/shantell-informal.ttf"
+            ))),
+        );
+        let mut hand = vec!["shantell".to_owned()];
+        hand.extend(
+            fonts
+                .families
+                .get(&FontFamily::Proportional)
+                .cloned()
+                .unwrap_or_default(),
+        );
+        fonts.families.insert(FontFamily::Name(HAND.into()), hand);
         ctx.set_fonts(fonts);
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
 
@@ -238,7 +247,7 @@ impl WhiteboardApp {
                         families: vec![
                             InsertFontFamily {
                                 family: FontFamily::Name(HAND.into()),
-                                priority: FontPriority::Highest,
+                                priority: FontPriority::Lowest,
                             },
                             InsertFontFamily {
                                 family: FontFamily::Proportional,

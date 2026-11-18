@@ -24,7 +24,8 @@ crates/web/                  * board-web: the editor (eframe/egui), compiled to 
   src/app.rs                   top bar, tool bar, style panel, board menu, autosave, i18n, theme
   src/api.rs                   the server API as messages; src/platform.rs: browser glue with native stand-ins
 web/index.html               * the page shell: head script (theme, lang, accent), canvas, wasm loader
-web/fonts/                     LXGW WenKai subset to GB2312 (OFL, see OFL.txt): the CJK font, loaded at start
+web/fonts/                     Shantell Sans Informal, Latin subset (built into the wasm) and LXGW WenKai cut to
+                               GB2312 (loaded at start, the CJK fallback); both OFL, licences beside them
 scripts/build.sh               release build of server + wasm, swapped into bin/ and dist/ only when both built
 scripts/gate.sh                the gate: fmt, clippy -D warnings (host and wasm), tests, golden files clean
 deploy/post-receive            the bare-repository hook on the host

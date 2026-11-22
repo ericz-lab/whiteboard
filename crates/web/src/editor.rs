@@ -32,6 +32,9 @@ const LASER_FADE: f64 = 0.5;
 /// Frame heading: height and gap above the frame, in screen px.
 const HEADING_H: f32 = 24.0;
 const HEADING_GAP: f32 = 4.0;
+const HEADING_FONT: f32 = 12.0;
+/// Below this many points a heading is not drawn.
+const HEADING_MIN_FONT: f32 = 2.0;
 const GRID: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,23 +329,34 @@ impl Editor {
             .map(|s| s.id.clone())
     }
 
-    /// Where a frame's heading is on screen.
+    /// How large a frame's heading is drawn: its full size from 100 % up, and smaller with the
+    /// drawing below that, so the headings of a large board do not pile up over it from afar.
+    fn heading_scale(&self) -> f32 {
+        self.camera.zoom.min(1.0)
+    }
+
+    /// Where a frame's heading is on screen; none once it is too small to read or to hit.
     fn heading_rect(&self, s: &Shape) -> Option<egui::Rect> {
         let Kind::Frame { rect, name } = &s.kind else {
             return None;
         };
+        let k = self.heading_scale();
+        if HEADING_FONT * k < HEADING_MIN_FONT {
+            return None;
+        }
         let at = self.to_screen(s.to_page(rect.min));
         let label = if name.is_empty() { "Frame" } else { name };
         let text_w: f32 = label
             .chars()
             .map(|c| if c.is_ascii() { 7.0 } else { 12.5 })
             .sum();
-        let w = (text_w + 12.0)
-            .max(32.0)
-            .min((rect.width() * self.camera.zoom).max(32.0));
+        let least = 32.0 * k;
+        let w = ((text_w + 12.0) * k)
+            .max(least)
+            .min((rect.width() * self.camera.zoom).max(least));
         Some(egui::Rect::from_min_size(
-            egui::pos2(at.x, at.y - HEADING_GAP - HEADING_H),
-            egui::vec2(w, HEADING_H),
+            egui::pos2(at.x, at.y - (HEADING_GAP + HEADING_H) * k),
+            egui::vec2(w, HEADING_H * k),
         ))
     }
 
@@ -2324,7 +2338,7 @@ impl Editor {
                         egui::pos2(h.min.x, h.center().y),
                         egui::Align2::LEFT_CENTER,
                         label,
-                        FontId::proportional(12.0),
+                        FontId::proportional(HEADING_FONT * self.heading_scale()),
                         c32(text),
                     );
                 }

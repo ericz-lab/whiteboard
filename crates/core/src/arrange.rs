@@ -1,4 +1,4 @@
-//! Arrange operations on a selection (docs/reference-spec.md 6.4): align, distribute, stretch
+//! Arrange operations on a selection (reference spec 6.4): align, distribute, stretch
 //! and stack. Each works on the shapes' bounds and moves or resizes whole shapes.
 
 use crate::geom::{Rect, Vec2};

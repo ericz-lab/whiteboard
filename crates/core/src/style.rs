@@ -43,7 +43,7 @@ impl Color {
     ];
 
     /// The colour's tones for a theme: (solid = stroke and "fill", semi = light tint, pattern =
-    /// hatch ink, note fill). Values from the reference palette (docs/reference-spec.md 1.6, 1.7).
+    /// hatch ink, note fill). Values from the reference palette (reference spec 1.6, 1.7).
     fn tones(self, theme: Theme) -> [u32; 4] {
         let light = theme == Theme::Light;
         match self {

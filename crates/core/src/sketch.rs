@@ -1,4 +1,4 @@
-//! The hand-drawn ("draw" dash) stroke, after the reference's rules (docs/reference-spec.md 2.1):
+//! The hand-drawn ("draw" dash) stroke, after the reference's rules (reference spec 2.1):
 //! two passes over the path, each with its own repeatable jitter on every vertex; corners where
 //! straight edges meet are rounded by up to twice the stroke width, less for shallow turns.
 //! Curved outlines (ellipse, oval, cloud, heart) get a smooth low-frequency wobble instead, as

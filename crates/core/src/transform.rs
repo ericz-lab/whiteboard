@@ -1,4 +1,4 @@
-//! Rotate, flip, group, lock and frame membership (docs/reference-spec.md 4.7, 4.8, 6.3, 6.4).
+//! Rotate, flip, group, lock and frame membership (reference spec 4.7, 4.8, 6.3, 6.4).
 
 use std::collections::HashSet;
 

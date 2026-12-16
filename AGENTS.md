@@ -1,6 +1,6 @@
 # Whiteboard - agent guide
 
-Read this before touching code. Users read [README.md](README.md). This repository is an ai-space app written in Rust; the contract is ai-space `docs/app-spec.md` (spec 1) and `space.yaml` is the only file ai-space reads. How a Rust app meets that contract is written up in ai-space `docs/rust-apps.md`.
+Read this before touching code. Users read [README.md](README.md). This repository is an ai-space app written in Rust; the contract is ai-space `docs/app-spec.md` (spec 1). `space.yaml` is what the git deployment reads; `space.release.yaml` (spec 2) is the installation package's declaration, kept equal to it by `scripts/release.test.ts` (ai-space `docs/app-packages.md`). How a Rust app meets that contract is written up in ai-space `docs/rust-apps.md`.
 
 ## Rules
 
@@ -16,6 +16,11 @@ Read this before touching code. Users read [README.md](README.md). This reposito
 
 ```
 space.yaml                   * the manifest: identity, service, widget, storage, deploy commands
+space.release.yaml           * package declaration (spec 2): the same components, launch bin/whiteboard-server (native) on demand, build
+package.json                   release tooling only: `bun run pack`, `bun test scripts`
+scripts/pack.ts                `bun run pack`: this machine's per-platform .spaceapp packages (build in a scratch copy, `space app pack --target`)
+scripts/release.test.ts        the two manifests agree; the source package's file list is complete
+.github/workflows/release.yml  a v<version> tag builds, signs and attaches the linux/x64, linux/arm64 and darwin/arm64 packages
 crates/core/                 * board-core: geometry, document model, edits, undo, SVG export (no UI, no I/O)
   tests/behavior.rs            behaviour tests; golden/ holds the recorded document and exports
 crates/server/               * whiteboard-server: axum + rusqlite; /healthz, /api/boards, /api/widget, SVG export, serves dist/
@@ -65,6 +70,7 @@ Times are UTC RFC 3339 with `Z` (ai-space `docs/time.md`); the page shows them i
 - Channel: push `main` to the app's bare repository on the host that runs it (remote `deploy` in a maintainer's checkout). Its `post-receive` hook (`deploy/post-receive`) runs `space app deploy whiteboard`: checkout, `scripts/gate.sh deploy` (tests, release profile), `scripts/build.sh`, then restart. A failure keeps the running service.
 - Which host that is, its workspace and its unit are machine-specific and stay out of git: read `AGENTS.local.md` in the checkout when it exists.
 - Public URL: the space router gives `https://whiteboard.<SPACE_DOMAIN>/`; the manifest's `url` is a path, so it is right on every machine.
+- Package (not yet the deployment): `bun run pack -- --out DIR [--sign-key FILE]` copies the source entries of `space.release.yaml` to a scratch directory, runs `scripts/build.sh` there and packs `whiteboard-<version>-<os>-<arch>.spaceapp` (bin/, dist/, icon.svg) and the `-source` variant with `space app pack --target` for the machine it runs on (`SPACE_CLI` names ai-space's `src/index.ts` or the `space` binary). The binary is native, so each platform's package is built on that platform; ai-space's `space app release` packs `any/any` only and cannot make it. The installed server gets `PORT` and `DATABASE_URL` from the Space and runs in the package directory, where it finds `dist/`; `WHITEBOARD_DIST` can still be set in `<workspace>/data/whiteboard/.env`. Release: raise the version in `Cargo.toml`, `package.json` and `space.release.yaml`, tag `v<version>`; the workflow needs the `SPACE_SIGN_KEY` secret. Never let the git hook and a package install own the same `apps/whiteboard` directory (ai-space `docs/package-migration.md`).
 - Build artifacts on the host (`target/`, release profile and wasm only) take about 1.5 GB; do not add a debug-profile build there.
 
 ## Known pitfalls

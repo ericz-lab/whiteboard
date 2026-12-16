@@ -1,0 +1,84 @@
+name: release
+
+# A `v<version>` tag publishes the app's installation packages (ai-space docs/app-packages.md).
+# Adapted from the Bun apps' workflow: the server is a native binary, so each platform's package is
+# built on a runner of that platform by `bun run pack` (scripts/pack.ts: scripts/build.sh in a scratch
+# copy, then `space app pack --target OS/ARCH`), signed with the publisher key and attached to the
+# GitHub release. `space app release` is not used: it packs any/any only, which refuses native code.
+# Not proposed to the app catalog: a catalog entry names one package, not one per platform.
+#
+# Secrets: SPACE_SIGN_KEY (the Ed25519 private key from `space app keygen`, PEM; required).
+# Variables: AI_SPACE_REF (the ai-space tag or branch whose CLI packs; default main).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.names.outputs.app }}
+      version: ${{ steps.names.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.0
+      - name: The tag names the release's version
+        id: names
+        run: |
+          version=$(bun -e "console.log(Bun.YAML.parse(await Bun.file('space.release.yaml').text()).version)")
+          app=$(bun -e "console.log(Bun.YAML.parse(await Bun.file('space.release.yaml').text()).name)")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "the tag is $GITHUB_REF_NAME, space.release.yaml says $version"; exit 1; }
+          echo "app=$app" >> "$GITHUB_OUTPUT"; echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "${{ steps.names.outputs.app }} ${{ steps.names.outputs.version }}" --notes "Install on an ai-space Space with \`space app install FILE\`: take the package for its platform (darwin/linux, arm64/x64)."
+
+  package:
+    needs: check
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    env:
+      AI_SPACE_REF: ${{ vars.AI_SPACE_REF || 'main' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.0
+
+      - name: The Rust toolchain and wasm-bindgen of Cargo.lock's version
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          want=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
+          cargo install wasm-bindgen-cli --version "$want" --locked
+
+      - name: The ai-space CLI
+        run: |
+          git clone --quiet --depth 1 --branch "$AI_SPACE_REF" https://github.com/ericz-lab/ai-space.git "$RUNNER_TEMP/ai-space"
+          (cd "$RUNNER_TEMP/ai-space" && bun install --frozen-lockfile --production)
+
+      - name: Build, pack and sign
+        env:
+          SPACE_SIGN_KEY: ${{ secrets.SPACE_SIGN_KEY }}
+          SPACE_CLI: ${{ runner.temp }}/ai-space/src/index.ts
+        run: |
+          test -n "$SPACE_SIGN_KEY" || { echo "set the SPACE_SIGN_KEY secret (space app keygen)"; exit 1; }
+          umask 077
+          printf '%s\n' "$SPACE_SIGN_KEY" > "$RUNNER_TEMP/sign.pem"
+          bun run pack -- --out "$RUNNER_TEMP/out" --sign-key "$RUNNER_TEMP/sign.pem"
+          rm -f "$RUNNER_TEMP/sign.pem"
+          ls -l "$RUNNER_TEMP/out"
+
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/out/*.spaceapp

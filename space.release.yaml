@@ -1,0 +1,67 @@
+# The installation package's declaration (ai-space docs/app-packages.md). space.yaml stays spec 1
+# for the git deployment; the components here (everything but spec, version, requires, offline,
+# launch and build) must equal its own: scripts/release.test.ts checks.
+# The service is a native binary, so a package is per platform: `bun run pack` builds this machine's
+# target (darwin/arm64, linux/x64, ...) and packs bin/ with `space app pack --target OS/ARCH`.
+# `space app release` cannot make it yet: it packs any/any only, which refuses a native binary.
+# space.yaml has no service.env, so nothing has to become a code default.
+
+spec: 2
+name: whiteboard
+version: 0.1.0
+title: Whiteboard
+description: An infinite canvas for sketches, diagrams and sticky notes, with arrows that follow their shapes; written in Rust.
+icon: icon.svg
+status: active
+repo: https://github.com/ericz-lab/whiteboard.git
+i18n:
+  zh:
+    title: 白板
+    description: 无限画布，画草图、流程图、贴便签，箭头跟着图形走；用 Rust 写成。
+    widgets:
+      recent: { title: 白板 · 最近 }
+
+# No Bun: the server is a native executable and the page is wasm built at release time.
+requires:
+  spaceApi: 1
+
+# No model, no outside service: boards, images and exports live on this machine.
+offline:
+  features:
+    - Boards, shapes, arrows and sticky notes, saved on this machine
+    - Images pasted into a board, kept in the board database
+    - SVG and JSON export
+  online: []
+
+# The release-profile server, bin/whiteboard-server; ai-space hands over PORT and DATABASE_URL and
+# starts it in the package directory, where it finds dist/. On-demand: the server has no timers or
+# sockets of its own; it only answers the page and the widget, which hold it awake.
+launch:
+  kind: process
+  runtime: native
+  entry: bin/whiteboard-server
+  mode: on-demand
+  health: /healthz
+
+# How a checkout becomes the package, in a scratch copy (scripts/pack.ts). scripts/build.sh needs
+# Cargo, the wasm32 target and wasm-bindgen-cli of Cargo.lock's version on the building machine; the
+# dependencies come from Cargo.lock, so install has nothing to do.
+build:
+  install: []
+  run: scripts/build.sh
+  include: [bin, dist, icon.svg]
+  # What the package with source adds. deploy/ is the git deployment's host hook and stays out;
+  # scripts/release.test.ts keeps this list complete.
+  source: [.env.example, .gitignore, AGENTS.md, Cargo.lock, Cargo.toml, LICENSE, README.md, crates, package.json, rust-toolchain.toml, scripts, space.release.yaml, web]
+
+widgets:
+  - name: recent
+    title: Whiteboard · Recent
+    kind: items
+    source: /api/widget
+    link: /
+    size: 2x1
+    refresh: 1m
+
+storage:
+  database: sqlite

@@ -1,0 +1,10 @@
+{
+  "name": "whiteboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Only the release tooling: the app is Rust (Cargo.toml). `bun run pack` makes the installation packages, `bun test` checks the two manifests agree.",
+  "scripts": {
+    "pack": "bun scripts/pack.ts",
+    "test": "bun test scripts"
+  }
+}

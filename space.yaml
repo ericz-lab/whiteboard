@@ -5,6 +5,7 @@ description: An infinite canvas for sketches, diagrams and sticky notes, with ar
 icon: icon.svg
 url: /?lang={lang}&accent={accent}
 status: active
+repo: https://github.com/ericz-lab/whiteboard.git
 i18n:
   zh:
     title: 白板
